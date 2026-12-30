@@ -189,11 +189,17 @@ impl Preview {
                         if playing {
                             lib.prefetch(&m, i + 1..i + 8);
                         }
-                        lib.frame(&m, m.index(*time)).0
+                        let (mf, exact) = lib.frame(&m, m.index(*time));
+                        *waiting |= !exact;
+                        mf
                     });
                     f
                 } else {
-                    matte = l.needs_matte().then(|| a.matte.read().unwrap().clone()).flatten().and_then(|m| lib.frame(&m, 0).0);
+                    matte = l.needs_matte().then(|| a.matte.read().unwrap().clone()).flatten().and_then(|m| {
+                        let (mf, exact) = lib.frame(&m, 0);
+                        *waiting |= !exact;
+                        mf
+                    });
                     a.image.read().unwrap().clone()
                 };
                 let Some(tex) = tex else {
@@ -299,7 +305,7 @@ impl App {
             return;
         };
         // Selama proyek, posisi, ukuran, dan generasi media tidak berubah, pakai hasil GPU terakhir tanpa menggambar ulang.
-        let lib_gen = self.lib.generation.load(std::sync::atomic::Ordering::Relaxed);
+        let lib_gen = self.lib.generation.load(std::sync::atomic::Ordering::Acquire);
         let same = pv.last.as_ref().is_some_and(|l| !playing && Arc::ptr_eq(&l.0, &p) && (l.1, l.2, l.3, l.4) == (at, w, h, lib_gen));
         let (tex, waiting) = match (same, &pv.target) {
             (true, Some(target)) => (target.2, false),

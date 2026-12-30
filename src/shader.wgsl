@@ -191,7 +191,7 @@ fn soft(q: vec2f, foot: vec2f, n: i32) -> vec4f {
     }
   }
   var taps = n;
-  if (m > 0) { taps = 1; }
+  if (m > 0) { taps = min(n, 2); }
   var s = vec4f(0.0);
   var w = 0.0;
   for (var i = 0; i < cnt; i++) {

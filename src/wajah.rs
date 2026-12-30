@@ -140,7 +140,13 @@ impl Finder {
         let mut v = vec![];
         for (s, stride) in [8usize, 16, 32].into_iter().enumerate() {
             let get = |i: usize| out[i * 3 + s].to_plain_array_view::<f32>();
-            let (cls_v, obj_v, bx_v, kp_v) = (get(0)?, get(1)?, get(2)?, get(3)?);
+            let (cls_r, obj_r, bx_r, kp_r) = (get(0)?, get(1)?, get(2)?, get(3)?);
+            let (cls_v, obj_v, bx_v, kp_v) = (
+                cls_r.as_standard_layout(),
+                obj_r.as_standard_layout(),
+                bx_r.as_standard_layout(),
+                kp_r.as_standard_layout(),
+            );
             let (cls, obj, bx, kp) = (
                 cls_v.as_slice().ok_or_else(|| anyhow!("Tensor tidak kontigu"))?,
                 obj_v.as_slice().ok_or_else(|| anyhow!("Tensor tidak kontigu"))?,

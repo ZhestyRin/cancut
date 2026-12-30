@@ -168,25 +168,31 @@ pub fn probe(path: &Path) -> Result<Media> {
         }
         hdr = matches!(v["color_transfer"].as_str(), Some("smpte2084" | "arib-std-b67"));
     }
-    if kind == MediaKind::Image
-        && let Ok(r) = image::ImageReader::open(path).and_then(|r| r.with_guessed_format())
-        && let Ok(mut d) = r.into_decoder()
-    {
-        use image::ImageDecoder;
-        let (mut iw, mut ih) = d.dimensions();
-        if let Ok(ori) = d.orientation()
-            && matches!(
-                ori,
-                image::metadata::Orientation::Rotate90
-                    | image::metadata::Orientation::Rotate270
-                    | image::metadata::Orientation::Rotate90FlipH
-                    | image::metadata::Orientation::Rotate270FlipH
-            )
-        {
-            std::mem::swap(&mut iw, &mut ih);
-        }
-        if iw > 0 && ih > 0 {
+    if kind == MediaKind::Image {
+        let header_dims = image::ImageReader::open(path)
+            .and_then(|r| r.with_guessed_format())
+            .ok()
+            .and_then(|r| r.into_decoder().ok())
+            .and_then(|mut d| {
+                use image::ImageDecoder;
+                let (mut iw, mut ih) = d.dimensions();
+                if let Ok(ori) = d.orientation()
+                    && matches!(
+                        ori,
+                        image::metadata::Orientation::Rotate90
+                            | image::metadata::Orientation::Rotate270
+                            | image::metadata::Orientation::Rotate90FlipH
+                            | image::metadata::Orientation::Rotate270FlipH
+                    )
+                {
+                    std::mem::swap(&mut iw, &mut ih);
+                }
+                (iw > 0 && ih > 0).then_some((iw, ih))
+            });
+        if let Some((iw, ih)) = header_dims {
             (width, height) = (iw, ih);
+        } else if let Ok(f) = load_image(path, 1 << 16) {
+            (width, height) = (f.w, f.h);
         }
     }
     let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
@@ -778,7 +784,9 @@ impl Library {
         let f = reel.decode(i);
         let mut c = self.frames.lock().unwrap();
         c.busy.remove(&k);
+        let mut decoded = false;
         if let Ok(f) = f {
+            decoded = true;
             c.bytes += f.data.len();
             c.clock += 1;
             let t = c.clock;
@@ -797,6 +805,9 @@ impl Library {
             }
         }
         drop(c);
+        if decoded {
+            self.generation.fetch_add(1, Release);
+        }
         if let Some(f) = &*self.notify.read().unwrap() {
             f();
         }
@@ -818,7 +829,10 @@ impl Library {
             e.1 = t;
             return (Some(e.0.clone()), exact);
         }
-        if !c.busy.contains(&k) && !c.queue.iter().any(|q| q.0.id == reel.id && q.1 == i) {
+        if !c.busy.contains(&k) {
+            if let Some(pos) = c.queue.iter().position(|q| q.0.id == reel.id && q.1 == i) {
+                c.queue.remove(pos);
+            }
             if c.queue.len() > 64 {
                 c.queue.drain(..32);
             }
