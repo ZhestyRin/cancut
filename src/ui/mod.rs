@@ -17,6 +17,7 @@ mod preview;
 mod rasio;
 mod rias;
 mod suara;
+mod templat;
 pub mod theme;
 mod timeline;
 mod updates;
@@ -126,6 +127,10 @@ pub(crate) enum Want {
     Convert,
     /// Langsung ditaruh di timeline (HP); benar = sebagai overlay.
     Place(bool),
+    /// Pilih satu media untuk slot templat tertentu.
+    TemplateSlot(usize),
+    /// Pilih banyak media sekaligus untuk mengisi templat.
+    TemplateBatch,
 }
 const PHOTO: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "avif"];
 const MEDIA: &[&str] = &["mp4", "mov", "mkv", "webm", "avi", "m4v", "ts", "mts", "wmv", "flv", "3gp", "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "wma", "png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "avif"];
@@ -164,6 +169,8 @@ pub(crate) enum Msg {
     Lyrics(u64, Result<Vec<(Ticks, Ticks, String)>, String>),
     /// Media dari tombol + dan Overlay di HP.
     Placed(u64, bool, Result<Vec<Media>, String>),
+    /// Proyek baru selesai dibuat dari templat.
+    TemplateReady(Result<Project, String>),
 }
 
 pub(crate) struct Toast {
@@ -247,6 +254,7 @@ pub struct App {
     pub(crate) prompter: suara::Prompter,
     pub(crate) naskah: naskah::State,
     pub(crate) konversi: konversi::State,
+    pub(crate) templat: templat::TemplateUi,
     /// Klip yang diketuk menambah pilihan, bukan menggantinya (HP).
     pub(crate) multi: bool,
 }
@@ -317,6 +325,7 @@ impl App {
             small: false,
             sheet: None,
             awan: cloud::CloudUi::new(o.account, &o.data),
+            templat: templat::TemplateUi::new(&o.data),
             data: o.data,
             covers: Default::default(),
             prompt: None,
@@ -617,9 +626,11 @@ impl App {
             Want::Captions => ("Pilih file subtitle", "Subtitle", &["srt", "vtt", "lrc", "txt"][..]),
             Want::Convert => ("Pilih video atau suara", "Media", CONVERT),
             Want::Place(_) => ("Pilih video atau gambar", "Media", MEDIA),
+            Want::TemplateSlot(_) => ("Pilih video atau foto untuk slot", "Media", MEDIA),
+            Want::TemplateBatch => ("Pilih video atau foto untuk templat", "Media", MEDIA),
         };
         self.want = Some(w);
-        if let Some(v) = sistem::pick(title, label, ext, matches!(w, Want::Media | Want::Start(_) | Want::Convert | Want::Place(_))) {
+        if let Some(v) = sistem::pick(title, label, ext, matches!(w, Want::Media | Want::Start(_) | Want::Convert | Want::Place(_) | Want::TemplateBatch)) {
             self.picked(v);
         }
     }
@@ -639,6 +650,8 @@ impl App {
             Want::Client => self.use_client(&f),
             Want::Convert => self.convert_files(v),
             Want::Place(over) => self.place_files(v, over),
+            Want::TemplateSlot(idx) => self.set_template_slot(idx, f),
+            Want::TemplateBatch => self.fill_template_slots(v),
             Want::Captions => self.use_captions(f),
             Want::Font(clip) => match crate::text::import_font(&self.data.join("huruf"), &f) {
                 Ok(n) => {
@@ -760,6 +773,16 @@ impl App {
                     Ok(v) => self.place_media(v, over),
                     Err(e) => self.fail(e),
                 },
+                Msg::TemplateReady(r) => {
+                    self.templat.active = None;
+                    match r {
+                        Ok(proj) => {
+                            self.open(proj);
+                            self.say("Proyek dari templat siap diedit");
+                        }
+                        Err(e) => self.fail(e),
+                    }
+                }
                 Msg::Models(r) => match r {
                     Ok(v) => {
                         self.say(format!("{} model tersedia", v.len()));
@@ -982,6 +1005,9 @@ impl App {
                 if go(ui, "Daftar proyek", "") {
                     self.close_project();
                 }
+                if go(ui, "Simpan sebagai templat…", "") {
+                    self.open_save_template();
+                }
                 if go(ui, "Impor media…", "Ctrl+I") {
                     self.pick_files();
                 }
@@ -1150,6 +1176,7 @@ impl App {
         self.translate_dialog(ctx);
         self.update_dialog(ctx);
         self.account_dialog(ctx);
+        self.template_modals(ctx);
         self.home_prompts(ctx);
         if let Some(t) = &self.toast {
             if t.until < Instant::now() {

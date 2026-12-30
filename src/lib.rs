@@ -16,6 +16,7 @@ pub mod model;
 pub mod musik;
 pub mod pustaka;
 pub mod takarir;
+pub mod templat;
 pub mod ubah;
 pub mod record;
 pub mod rupa;
