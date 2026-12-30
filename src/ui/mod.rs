@@ -1,6 +1,7 @@
 //! Tampilan CanCut.
 mod agent_panel;
 mod awal;
+mod bicara;
 mod cards;
 mod cloud;
 mod dialogs;
@@ -8,7 +9,10 @@ mod gaya;
 mod home;
 mod inspector;
 mod jobs;
+#[cfg(windows)]
+mod kirim;
 mod konversi;
+mod kursor;
 mod naskah;
 mod panels;
 mod pohon;
@@ -138,11 +142,15 @@ pub(crate) enum Msg {
     Relink(u64, Result<Media, String>),
     Tracked(u64, Goal, Result<Vec<TrackSample>, String>),
     Models(Result<Vec<String>, String>),
+    /// Hasil pemeriksaan proyek, dan revisi timeline yang diperiksa.
+    Masalah(u64, u64, Vec<crate::periksa::Masalah>),
     Prices,
     Derived { clip: u64, kind: crate::derive::Kind, origin: jobs::Origin, r: Result<Media, String> },
     Frozen { clip: u64, at: Ticks, r: Result<Media, String> },
     Reframed { clip: u64, origin: jobs::Origin, r: Result<Vec<(Ticks, f32, f32)>, String> },
     Spoken(Result<Vec<(Ticks, Media)>, String>),
+    /// Kunci suara Gemini selesai diperiksa dan disimpan.
+    KunciSuara(Result<(), String>),
     Translated(Result<Vec<(u64, String)>, String>),
     Still(Result<(), String>),
     Login(bool),
@@ -206,6 +214,8 @@ pub struct App {
     pub agent: Arc<Agent>,
     pub(crate) agent_ui: agent_panel::AgentUi,
     pub export: dialogs::ExportUi,
+    #[cfg(windows)]
+    pub capcut: kirim::State,
     pub(crate) show_settings: bool,
     pub(crate) show_licenses: bool,
     crashed: Vec<String>,
@@ -245,6 +255,7 @@ pub struct App {
     sound: bool,
     pub(crate) rias: rias::State,
     pub(crate) sounds: suara::Sounds,
+    pub(crate) bicara: bicara::Bicara,
     pub(crate) prompter: suara::Prompter,
     pub(crate) naskah: naskah::State,
     pub(crate) konversi: konversi::State,
@@ -278,6 +289,8 @@ impl App {
             entries: store.list(),
             agent_ui: agent_panel::AgentUi::new(&settings),
             export: Default::default(),
+            #[cfg(windows)]
+            capcut: kirim::State::baru(),
             store,
             settings,
             lib,
@@ -333,6 +346,7 @@ impl App {
             sound: o.sound,
             rias: Default::default(),
             sounds: Default::default(),
+            bicara: Default::default(),
             prompter: Default::default(),
             naskah: Default::default(),
             konversi: Default::default(),
@@ -705,8 +719,10 @@ impl App {
         self.playhead = 0;
         self.tl = Default::default();
         self.tl.fit = true;
+        // Agent yang masih bekerja untuk proyek sebelumnya dihentikan.
+        self.agent.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         self.agent.reset();
-        self.agent.state.lock().unwrap().undo_mark = None;
+        self.agent_ui.proyek_baru();
         self.in_project = true;
         self.first_sheet();
         let lost = self.p.media.iter().filter(|m| !std::path::Path::new(&m.path).exists()).count();
@@ -719,6 +735,7 @@ impl App {
         // Pesan tentang proyek ini tidak ikut ke beranda; galat tetap ditampilkan.
         self.toast.take_if(|t| !t.error);
         self.recorder = None;
+        self.agent.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         self.hush();
         self.store.save(self.p.clone());
         self.store.flush();
@@ -777,6 +794,11 @@ impl App {
                     }
                     Err(e) => self.fail(e),
                 },
+                Msg::Masalah(at, rev, v) => {
+                    if at == self.opened {
+                        self.agent_ui.masalah = Some((rev, v));
+                    }
+                }
                 Msg::Prices => {}
                 Msg::Derived { clip, kind, origin, r } => self.derived(clip, kind, origin, r),
                 Msg::Frozen { clip, at, r } => match r {
@@ -795,6 +817,7 @@ impl App {
                     Ok(v) => self.place_audio(v),
                     Err(e) => self.fail(e),
                 },
+                Msg::KunciSuara(r) => self.kunci_diperiksa(r),
                 Msg::Translated(r) => self.translated(r),
                 Msg::Still(r) => match r {
                     Ok(()) => self.say("Gambar disimpan"),
@@ -839,6 +862,9 @@ impl App {
             }
             ctx.request_repaint();
         }
+        if self.in_project {
+            self.ikuti_agent(ctx);
+        }
         self.pending_subtitle();
         self.pending_scenes();
         self.watch_sample(ctx);
@@ -870,6 +896,10 @@ impl App {
     fn keys(&mut self, ctx: &egui::Context) {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::BrowserBack)) {
             return self.back(ctx);
+        }
+        #[cfg(windows)]
+        if self.capcut.open {
+            return;
         }
         if ctx.egui_wants_keyboard_input() || self.export.open || self.show_settings || self.updates.open || self.konversi.open || self.awan.modal() {
             return;
@@ -1003,6 +1033,10 @@ impl App {
                 }
                 if go(ui, "Ekspor video…", "Ctrl+E") {
                     self.open_export();
+                }
+                #[cfg(windows)]
+                if self.capcut.tempat.is_some() && go(ui, "Kirim ke CapCut (percobaan)…", "") {
+                    self.buka_capcut();
                 }
                 ui.separator();
                 if go(ui, "Ubah format file…", "") {
@@ -1155,12 +1189,18 @@ impl App {
     fn overlays(&mut self, ctx: &egui::Context) {
         self.recovery(ctx);
         self.export_dialog(ctx);
+        #[cfg(windows)]
+        self.dialog_capcut(ctx);
         self.convert_dialog(ctx);
         self.settings_dialog(ctx);
         self.translate_dialog(ctx);
+        self.izin_gemini(ctx);
         self.update_dialog(ctx);
         self.account_dialog(ctx);
         self.home_prompts(ctx);
+        if self.in_project {
+            self.kursor(ctx);
+        }
         if let Some(t) = &self.toast {
             if t.until < Instant::now() {
                 self.toast = None;

@@ -174,6 +174,8 @@ impl App {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
                     return;
                 };
+                // Diingat supaya "Periksa proyek" dan agent bisa menjelaskannya. Dibatalkan sendiri bukan masalah.
+                self.agent_ui.galat_ekspor = o.error.clone().filter(|_| !r.progress.cancel.load(Relaxed));
                 for f in &o.done {
                     ui.label(bold(format!("{} {} siap", ic::CHECK_CIRCLE, if f.video { "Video" } else { "File" })).color(c.ok).size(16.0));
                     ui.label(&f.path);

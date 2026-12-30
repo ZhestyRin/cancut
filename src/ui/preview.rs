@@ -224,6 +224,7 @@ impl Preview {
 
 impl App {
     pub(crate) fn preview_panel(&mut self, ui: &mut egui::Ui) {
+        super::kursor::catat(ui.ctx(), "pemutar", ui.max_rect());
         let c = pal(ui.ctx());
         let fill = if self.full { c.stage } else if self.small { c.bg } else { c.panel };
         if !self.full && !self.small {

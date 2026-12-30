@@ -42,6 +42,7 @@ fn cli(a: &[String]) -> anyhow::Result<()> {
             for p in cancut::llm::Provider::ALL {
                 cancut::secrets::delete(p.id())?;
             }
+            cancut::gemini::hapus_kunci()?;
             cancut::akun::Account::new().forget()?;
             println!("Semua API key dan login Google CanCut dihapus dari Windows Credential Manager");
         }

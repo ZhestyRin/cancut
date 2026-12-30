@@ -264,6 +264,11 @@ pub fn share(p: &str, app: &str) {
 pub fn browse(url: &str) -> Result<()> {
     minta("jelajah", url, "").map(|_| ())
 }
+/// Isi papan klip, hanya setelah pengguna menekan Tempel.
+pub fn papan_klip(_: &egui::Context) -> Result<Option<String>> {
+    // Java mengawali isinya dengan satu spasi, supaya tidak tertukar dengan tanda galat.
+    minta("tempel", "", "").map(|t| Some(t[1..].to_string()))
+}
 pub fn news() -> Vec<News> {
     let mut k = KABAR.lock().unwrap();
     let mut out = vec![];
