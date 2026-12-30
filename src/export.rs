@@ -749,8 +749,11 @@ fn feed(p: &Project, lib: &Arc<Library>, (w, h): (u32, u32), s: &Settings, frame
             if stride == w as usize {
                 out.extend_from_slice(&m[..n]);
             } else {
-                for row in m.chunks(stride) {
-                    out.extend_from_slice(&row[..w as usize]);
+                let w = w as usize;
+                let rows = m.len() / stride;
+                out.resize(rows * w, 0);
+                for (dst, src) in out.chunks_exact_mut(w).zip(m.chunks_exact(stride)) {
+                    dst.copy_from_slice(&src[..w]);
                 }
             }
         }

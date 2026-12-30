@@ -169,9 +169,25 @@ pub fn probe(path: &Path) -> Result<Media> {
         hdr = matches!(v["color_transfer"].as_str(), Some("smpte2084" | "arib-std-b67"));
     }
     if kind == MediaKind::Image
-        && let Ok(f) = load_image(path, 1 << 16)
+        && let Ok(r) = image::ImageReader::open(path).and_then(|r| r.with_guessed_format())
+        && let Ok(mut d) = r.into_decoder()
     {
-        (width, height) = (f.w, f.h);
+        use image::ImageDecoder;
+        let (mut iw, mut ih) = d.dimensions();
+        if let Ok(ori) = d.orientation()
+            && matches!(
+                ori,
+                image::metadata::Orientation::Rotate90
+                    | image::metadata::Orientation::Rotate270
+                    | image::metadata::Orientation::Rotate90FlipH
+                    | image::metadata::Orientation::Rotate270FlipH
+            )
+        {
+            std::mem::swap(&mut iw, &mut ih);
+        }
+        if iw > 0 && ih > 0 {
+            (width, height) = (iw, ih);
+        }
     }
     let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
     Ok(Media {
@@ -797,15 +813,18 @@ impl Library {
         let mut c = self.frames.lock().unwrap();
         c.clock += 1;
         let t = c.clock;
-        if let Some(e) = c.map.get_mut(&FrameKey(reel.id, i)) {
+        let k = FrameKey(reel.id, i);
+        if let Some(e) = c.map.get_mut(&k) {
             e.1 = t;
             return (Some(e.0.clone()), exact);
         }
-        if c.queue.len() > 64 {
-            c.queue.drain(..32);
+        if !c.busy.contains(&k) && !c.queue.iter().any(|q| q.0.id == reel.id && q.1 == i) {
+            if c.queue.len() > 64 {
+                c.queue.drain(..32);
+            }
+            c.queue.push((reel.clone(), i));
+            self.wake.notify_one();
         }
-        c.queue.push((reel.clone(), i));
-        self.wake.notify_one();
         let near = (1..=45).find_map(|d| i.checked_sub(d).and_then(|j| c.map.get(&FrameKey(reel.id, j))).or_else(|| c.map.get(&FrameKey(reel.id, i + d))));
         (near.map(|e| e.0.clone()), false)
     }

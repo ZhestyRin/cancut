@@ -450,7 +450,7 @@ impl Compositor {
         self.queue.submit([enc.finish()]);
         let c = self.clock;
         self.slots.retain(|_, s| s.used + 90 > c);
-        self.luts.retain(|_, s| s.1 + 600 > c);
+        self.luts.retain(|_, s| s.1 + 180 > c);
         self.groups.retain(|_, s| s.1 + 90 > c);
     }
 
