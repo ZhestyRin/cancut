@@ -1,6 +1,8 @@
 package id.cancut.app;
 
 import android.Manifest;
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.app.NativeActivity;
 import android.app.PendingIntent;
 import android.content.ClipData;
@@ -44,6 +46,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Toast;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -71,6 +74,9 @@ public class Utama extends NativeActivity {
     /** Kirim kabar ke Rust. */
     static native void kabar(String jenis, String isi);
 
+    /** Olah cara CanCut berhenti terakhir kali. Jawabannya pesan untuk pengguna; kosong = lanjut membuka CanCut. */
+    private static native String awal(String folder, String perangkat, String henti, byte[] jejak);
+
     static volatile Utama kini;
     /** Tempat tampil di galeri ke alamat sebenarnya. */
     private static final HashMap<String, Uri> hasil = new HashMap<>();
@@ -83,7 +89,14 @@ public class Utama extends NativeActivity {
     @Override
     protected void onCreate(Bundle b) {
         kini = this;
+        // Sebelum super.onCreate, karena di sanalah mesin grafis dimulai.
+        String pesan = periksa();
         super.onCreate(b);
+        if (!pesan.isEmpty()) {
+            pulih(pesan);
+            finish();
+            return;
+        }
         papan = new Papan(this);
         addContentView(papan, new ViewGroup.LayoutParams(1, 1));
         View d = getWindow().getDecorView();
@@ -111,6 +124,53 @@ public class Utama extends NativeActivity {
             // Mesin Rust hanya bisa dimulai sekali per proses.
             Process.killProcess(Process.myPid());
         }
+    }
+
+    private String periksa() {
+        String p = Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + "), " + Build.SUPPORTED_ABIS[0] + ", chip " + Build.HARDWARE;
+        if (Build.VERSION.SDK_INT >= 31) {
+            p += " " + Build.SOC_MODEL;
+        }
+        ApplicationExitInfo h = null;
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                for (ApplicationExitInfo i : getSystemService(ActivityManager.class).getHistoricalProcessExitReasons(null, 0, 8)) {
+                    // Layar pemulihan berjalan di proses lain.
+                    if (getPackageName().equals(i.getProcessName())) {
+                        h = i;
+                        break;
+                    }
+                }
+            } catch (Exception e) {
+                // Tanpa keterangan ini, tanda dari CanCut sendiri yang dipakai.
+            }
+        }
+        return awal(getFilesDir().getPath(), p, h == null ? "" : h.getTimestamp() + " " + h.getReason() + " " + h.getStatus(), jejak(h));
+    }
+
+    /** Batas jejak crash yang dibaca. */
+    private static final int JEJAK = 8 << 20;
+
+    /** Jejak crash asli; disediakan Android 12 ke atas. */
+    private static byte[] jejak(ApplicationExitInfo h) {
+        if (Build.VERSION.SDK_INT >= 31 && h != null && h.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE) {
+            try (InputStream i = h.getTraceInputStream()) {
+                // InputStream.readNBytes(int) baru ada di Android 13.
+                ByteArrayOutputStream o = new ByteArrayOutputStream();
+                byte[] b = new byte[1 << 16];
+                for (int n; i != null && o.size() < JEJAK && (n = i.read(b, 0, Math.min(b.length, JEJAK - o.size()))) > 0;) {
+                    o.write(b, 0, n);
+                }
+                return o.toByteArray();
+            } catch (Exception e) {
+                return new byte[0];
+            }
+        }
+        return new byte[0];
+    }
+
+    private void pulih(String pesan) {
+        startActivity(new Intent(this, Pulih.class).putExtra("pesan", pesan));
     }
 
     // ---------- Pintu dari Rust ----------
@@ -144,6 +204,13 @@ public class Utama extends NativeActivity {
                     return "";
                 case "salin":
                     u.getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("CanCut", a));
+                    return "";
+                case "tempel":
+                    // Hanya diminta setelah pengguna mengetuk Tempel.
+                    u.runOnUiThread(() -> u.papan.mulaiLagi());
+                    return u.papanKlip();
+                case "pulih":
+                    u.pulih(a);
                     return "";
                 case "penuh":
                     u.runOnUiThread(() -> u.penuh(!a.isEmpty(), !b.isEmpty()));
@@ -185,6 +252,13 @@ public class Utama extends NativeActivity {
         } catch (Exception e) {
             return "!" + (e.getMessage() == null ? e.toString() : e.getMessage());
         }
+    }
+
+    /** Teks di papan klip. Tidak disimpan dan tidak dicatat di mana pun. */
+    private String papanKlip() {
+        ClipData c = getSystemService(ClipboardManager.class).getPrimaryClip();
+        CharSequence t = c == null || c.getItemCount() == 0 ? null : c.getItemAt(0).getText();
+        return t == null || t.length() == 0 ? "!Tidak ada teks di papan klip" : " " + t;
     }
 
     // ---------- Pilih file ----------
@@ -517,6 +591,12 @@ public class Utama extends NativeActivity {
             }
         }
 
+        /** Teks masuk tanpa lewat papan ketik, jadi catatannya dikosongkan supaya hapus tetap tepat. */
+        void mulaiLagi() {
+            lalu = "";
+            getContext().getSystemService(InputMethodManager.class).restartInput(this);
+        }
+
         @Override
         public boolean onCheckIsTextEditor() {
             return true;
@@ -566,6 +646,20 @@ public class Utama extends NativeActivity {
                 @Override
                 public boolean setComposingText(CharSequence t, int k) {
                     return kirim(super.setComposingText(t, k));
+                }
+
+                @Override
+                public boolean performContextMenuAction(int id) {
+                    if (id != android.R.id.paste && id != android.R.id.pasteAsPlainText) {
+                        return super.performContextMenuAction(id);
+                    }
+                    Utama u = kini;
+                    String t = u == null ? "!" : u.papanKlip();
+                    if (!t.startsWith("!")) {
+                        kabar("tempel", t.substring(1));
+                        mulaiLagi();
+                    }
+                    return true;
                 }
 
                 @Override

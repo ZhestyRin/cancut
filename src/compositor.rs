@@ -8,6 +8,7 @@ use bytemuck::{Pod, Zeroable};
 use eframe::wgpu::{self, util::DeviceExt};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -17,17 +18,50 @@ pub fn limits(backend: wgpu::Backend, allowed: &wgpu::Limits) -> wgpu::Limits {
     let base = if backend == wgpu::Backend::Gl { wgpu::Limits::downlevel_webgl2_defaults() } else { wgpu::Limits::default() };
     wgpu::Limits { max_texture_dimension_2d: 8192, ..base }.or_worse_values_from(allowed)
 }
+/// Jalur yang dipilih `fit_window`; ekspor harus memakai jalur yang sama dengan jendelanya.
+static JALUR: OnceLock<wgpu::Backends> = OnceLock::new();
+/// Pengaturan wgpu tanpa jendela, di jalur yang sudah dipilih. Sebelum ada pilihan: semua jalur.
+fn tanpa_jendela(jalur: Option<wgpu::Backends>) -> wgpu::InstanceDescriptor {
+    let d = wgpu::InstanceDescriptor::new_without_display_handle();
+    wgpu::InstanceDescriptor { backends: jalur.unwrap_or(d.backends), ..d }
+}
+/// Jalur jendela, dan tandai pembukaannya sudah dimulai. None = pilihan wgpu sendiri.
+fn jalur() -> Option<wgpu::Backends> {
+    use crate::grafis::{self, Jalur};
+    // Jendela Android hanya bisa dipegang satu jalur. Bila Vulkan ikut memegangnya padahal tidak punya GPU, OpenGL ditolak.
+    if cfg!(target_os = "android") {
+        let paksa = grafis::paksa();
+        let (mut j, mut v) = (Jalur::Gl, vec![]);
+        if paksa != Some(Jalur::Gl) {
+            // Membuka driver Vulkan saja sudah bisa membuat crash, jadi ditandai lebih dulu.
+            grafis::mulai(Jalur::Vulkan);
+            let i = wgpu::Instance::new(tanpa_jendela(Some(wgpu::Backends::VULKAN)));
+            v = pollster::block_on(i.enumerate_adapters(wgpu::Backends::VULKAN)).iter().map(|a| a.get_info().name).collect::<Vec<String>>();
+            j = grafis::pilih(paksa, &v);
+        }
+        grafis::mulai(j);
+        if !v.is_empty() {
+            grafis::gpu(&format!("{} (ditawarkan Vulkan)", v.join(", ")));
+        }
+        return Some(if j == Jalur::Gl { wgpu::Backends::GL } else { wgpu::Backends::VULKAN });
+    }
+    // WGPU_BACKEND dari pengguna selalu didahulukan.
+    let dx12 = grafis::paksa() == Some(Jalur::Dx12) && std::env::var_os("WGPU_BACKEND").is_none();
+    grafis::mulai(if dx12 { Jalur::Dx12 } else { Jalur::Biasa });
+    dx12.then_some(wgpu::Backends::DX12)
+}
 /// Sesuaikan jendela aplikasi dengan GPU perangkatnya.
 pub fn fit_window(o: &mut eframe::NativeOptions) {
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(s) = &mut o.wgpu_options.wgpu_setup {
-        // Jendela Android hanya bisa dipegang satu jalur. Bila Vulkan ikut memegangnya padahal tidak punya GPU, OpenGL ditolak.
-        if cfg!(target_os = "android") {
-            let vulkan = wgpu::Backends::VULKAN;
-            let i = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: vulkan, ..wgpu::InstanceDescriptor::new_without_display_handle() });
-            let none = pollster::block_on(i.enumerate_adapters(vulkan)).is_empty();
-            s.instance_descriptor.backends = if none { wgpu::Backends::GL } else { vulkan };
+        if let Some(b) = jalur() {
+            s.instance_descriptor.backends = b;
+            let _ = JALUR.set(b);
         }
-        s.device_descriptor = Arc::new(|a| wgpu::DeviceDescriptor { label: Some("cancut"), required_limits: limits(a.get_info().backend, &a.limits()), ..Default::default() });
+        s.device_descriptor = Arc::new(|a| {
+            let i = a.get_info();
+            crate::grafis::gpu(&format!("{} ({:?}, {} {})", i.name, i.backend, i.driver, i.driver_info));
+            wgpu::DeviceDescriptor { label: Some("cancut"), required_limits: limits(i.backend, &a.limits()), ..Default::default() }
+        });
     }
 }
 
@@ -154,6 +188,8 @@ pub struct Compositor {
     pipe: wgpu::RenderPipeline,
     /// Pustaka efek lanjutan. Disiapkan di latar belakang karena jauh lebih besar.
     full: Option<Arc<OnceLock<wgpu::RenderPipeline>>>,
+    /// Pertama kali pustaka itu dibutuhkan di OpenGL.
+    asked: Option<Instant>,
     /// Tunggu pustaka efek sampai siap (ekspor), bukan menggambar tanpa efek dulu (pratinjau).
     pub wait: bool,
     /// Gambar terakhir digambar tanpa efek lanjutan karena belum siap.
@@ -258,6 +294,7 @@ impl Compositor {
             dummy3,
             pipe,
             full: None,
+            asked: None,
             wait: false,
             pending: false,
             layout,
@@ -279,7 +316,7 @@ impl Compositor {
     }
     /// GPU tanpa jendela, untuk ekspor dan tes.
     pub fn headless() -> Result<Self> {
-        let inst = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let inst = wgpu::Instance::new(tanpa_jendela(JALUR.get().copied()));
         let ask = |fallback| {
             let o = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: fallback, ..Default::default() };
             pollster::block_on(inst.request_adapter(&o))
@@ -292,7 +329,7 @@ impl Compositor {
     }
     /// Tidak ada pustaka efek yang sedang ditunggu.
     pub fn ready(&self) -> bool {
-        self.full.as_ref().map_or(self.single(), |f| f.get().is_some())
+        self.full.as_ref().map_or(self.single() && self.asked.is_none(), |f| f.get().is_some())
     }
     /// OpenGL hanya punya satu konteks: selama satu thread menyusun shader, thread lain tertahan, dan wgpu panik bila terlalu lama.
     fn single(&self) -> bool {
@@ -399,6 +436,10 @@ impl Compositor {
     fn paint(&mut self, items: &[Item], bg: wgpu::Color, target: &wgpu::Texture) {
         use wgpu::TextureUsages as U;
         let full = items.iter().any(Item::heavy).then(|| {
+            // Di OpenGL penyusunannya membekukan layar, jadi tulisan "Menyiapkan efek" harus sempat tampil dulu.
+            if !self.wait && self.single() && self.full.is_none() && self.asked.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(150) {
+                return None;
+            }
             let (wait, f) = (self.wait, self.warm().clone());
             if wait { Some(f.wait().clone()) } else { f.get().cloned() }
         });

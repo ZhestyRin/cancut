@@ -323,8 +323,12 @@ impl App {
             paint.text(rect.center() + vec2(0.0, 28.0), egui::Align2::CENTER_CENTER, t2, egui::FontId::proportional(13.0), Color32::from_gray(160));
         }
         self.prompter_view(ui, rect, &paint);
-        if waiting && !playing {
-            paint.text(rect.right_top() + vec2(-8.0, 8.0), egui::Align2::RIGHT_TOP, "Menyiapkan gambar…", egui::FontId::proportional(12.0), Color32::from_gray(210));
+        let preparing = self.preview.as_ref().is_some_and(|p| p.preparing());
+        if waiting && preparing {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        if waiting && (preparing || !playing) {
+            paint.text(rect.right_top() + vec2(-8.0, 8.0), egui::Align2::RIGHT_TOP, if preparing { "Menyiapkan efek…" } else { "Menyiapkan gambar…" }, egui::FontId::proportional(12.0), Color32::from_gray(210));
         }
         let boxes: Vec<_> = self.preview.as_ref().unwrap().boxes.clone();
         let scale = rect.width() / w as f32;

@@ -36,6 +36,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Di proses sendiri: tidak memuat mesin CanCut, jadi tetap tampil walaupun CanCut crash. -->
+        <activity android:name=".Pulih" android:exported="false" android:process=":pulih" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode" />
         <service android:name=".Kerja" android:exported="false" android:foregroundServiceType="dataSync" />
         <receiver android:name=".Pasang" android:exported="false" />
     </application>

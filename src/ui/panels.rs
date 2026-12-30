@@ -286,16 +286,21 @@ impl App {
             5 => self.record_tab(ui),
             7 => self.copyright(ui),
             4 => {
-                ui.label(RichText::new(format!("Dibacakan oleh suara {} di {} ini.", crate::sistem::NAMA, crate::sistem::PERANGKAT)).color(c.dim).small());
-                let r = ui.add(egui::TextEdit::multiline(&mut self.speech.text).desired_rows(4).desired_width(f32::INFINITY).hint_text("Tulis kalimat yang dibacakan"));
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Kalimat yang dibacakan"));
-                let ok = self.voice_picker(ui);
-                if wide(ui, ok && !self.speech.text.trim().is_empty(), "Buat suara") {
-                    self.speak(vec![(self.playhead, None, self.speech.text.clone())]);
-                }
-                if !self.subtitles().is_empty() && ui.add_enabled(ok, egui::Button::new("Bacakan semua subtitle")).clicked() {
-                    self.speak_subtitles();
-                }
+                egui::ScrollArea::vertical().id_salt("teks-jadi-suara").auto_shrink(false).show(ui, |ui| {
+                    ui.label(RichText::new(format!("Dibacakan oleh suara {} di {} ini.", crate::sistem::NAMA, crate::sistem::PERANGKAT)).color(c.dim).small());
+                    // Teks panjang bergulir di kotaknya sendiri, supaya tombol di bawahnya tetap dekat.
+                    egui::ScrollArea::vertical().id_salt("kotak-suara").max_height(140.0).show(ui, |ui| {
+                        let r = ui.add(egui::TextEdit::multiline(&mut self.speech.text).desired_rows(4).desired_width(f32::INFINITY).hint_text("Tulis kalimat yang dibacakan"));
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Kalimat yang dibacakan"));
+                    });
+                    let ok = self.voice_picker(ui);
+                    if wide(ui, ok && !self.speech.text.trim().is_empty(), "Buat suara") {
+                        self.speak(vec![(self.playhead, None, self.speech.text.clone())]);
+                    }
+                    if !self.subtitles().is_empty() && ui.add_enabled(ok, egui::Button::new("Bacakan semua subtitle")).clicked() {
+                        self.speak_subtitles();
+                    }
+                });
             }
             _ => {
                 ui.label(RichText::new("Cari ketukan musik, lalu potong video mengikuti ketukannya. Penanda juga bisa dipasang sendiri dengan tombol M.").color(c.dim));

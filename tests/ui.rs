@@ -842,10 +842,20 @@ fn pembaruan_ditawarkan_dan_bisa_ditunda() {
     std::fs::create_dir_all(&src).unwrap();
     std::fs::create_dir_all(d.join("data")).unwrap();
     std::fs::write(src.join(&r.file), &data).unwrap();
-    // Tanpa alamat: tidak melakukan apa pun, dan pengaturannya menjelaskan.
+    // Tanpa alamat dari pengguna dan tanpa cek otomatis: tidak melakukan apa pun, dan pengaturannya menjelaskan.
+    std::fs::write(d.join("data/settings.json"), r#"{"auto_update":false}"#).unwrap();
     let mut h = start(&d);
     click_part(&mut h, "Pengaturan");
-    assert!(h.query_by_label_contains("Belum aktif").is_some());
+    let mati = egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label("Cek sekarang")).is_disabled();
+    if cancut::update::default_address().is_empty() {
+        assert!(h.query_by_label_contains("Belum aktif").is_some() && mati);
+    } else {
+        // Alamat bawaan rilis tertanam, jadi pembaruan sudah bisa dicek tanpa mengisi apa pun.
+        assert!(cancut::update::default_address().starts_with("https://"));
+        assert!(h.query_by_label_contains("Belum aktif").is_none() && !mati);
+        assert!(h.query_by_label_contains("Belum dicek").is_some());
+    }
+    assert!(h.query_by_label_contains("siap").is_none() && !d.join("cache/pembaruan").exists());
     shot(&mut h, "70-pembaruan-kosong");
     // Jendela terkecil: tombol Tutup tetap terlihat.
     h.set_size(vec2(1040.0, 640.0));
@@ -1190,6 +1200,46 @@ fn tampilan_awal_dan_alatnya() {
 }
 
 /// Deretan alat bawah HP, garis putar di tengah, dan rasio seperti aplikasi asli.
+/// Issue #38: teks panjang tidak boleh mendorong "Buat suara" keluar layar.
+#[test]
+fn teks_panjang_tidak_menutup_buat_suara_di_hp() {
+    let d = fresh("hp-suara");
+    let mut h = start_sized(&d, vec2(412.0, 892.0), Account::with(Server::at("http://127.0.0.1:9"), "", |_| Ok(())));
+    click(&mut h, "Video baru");
+    if h.state().sheet.is_some() {
+        click(&mut h, "Kembali ke timeline");
+    }
+    click(&mut h, "Tambahkan audio");
+    h.get_by_label("Bagian Teks jadi suara").scroll_to_me();
+    h.run_steps(8);
+    click(&mut h, "Bagian Teks jadi suara");
+    h.get_by_role_and_label(Role::TextInput, "Kalimat yang dibacakan").click();
+    h.run_steps(4);
+    h.event(Event::Paste((1..=40).map(|i| format!("Kalimat nomor {i} untuk dibacakan.\n")).collect()));
+    h.run_steps(8);
+    shot(&mut h, "hp-22-teks-jadi-suara");
+    // Papan ketik ditutup, lalu dibuka: tombolnya selalu bisa dicapai, paling jauh dengan menggulir.
+    for (tinggi, nama) in [(892.0, "hp-23-buat-suara"), (520.0, "hp-24-buat-suara-mengetik")] {
+        h.set_size(vec2(412.0, tinggi));
+        h.run_steps(4);
+        h.get_by_label("Buat suara").scroll_to_me();
+        h.run_steps(20);
+        shot(&mut h, nama);
+        let (t, atas) = (h.get_by_label("Buat suara").rect(), h.get_by_label_contains("Dibacakan oleh").rect());
+        assert!(t.top() > 90.0 && t.bottom() < tinggi, "tombol di {t:?} pada layar setinggi {tinggi}");
+        assert!(t.top() - atas.bottom() < 320.0, "kotak teks mendorong tombol sejauh {}", t.top() - atas.bottom());
+    }
+    // Tombolnya benar-benar bisa ditekan di sana, bukan hanya ada.
+    let t = h.get_by_label("Buat suara").rect().center();
+    h.hover_at(t);
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: t, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    until(&mut h, "suara masuk timeline", |h| h.state().p.clips().count() == 1);
+}
+
 #[test]
 fn hp_menu_bawah_dan_rasio() {
     let d = fresh("hp-menu");

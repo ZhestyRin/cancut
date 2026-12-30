@@ -17,6 +17,7 @@ mod preview;
 mod rasio;
 mod rias;
 mod suara;
+pub mod tempel;
 pub mod theme;
 mod timeline;
 mod updates;
@@ -253,6 +254,9 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, o: Options) -> anyhow::Result<App> {
+        if let Some(r) = &cc.wgpu_render_state {
+            crate::grafis::awasi(&r.device);
+        }
         theme::setup(&cc.egui_ctx);
         let store = Store::new(o.data.clone())?;
         let settings = store.settings();
@@ -727,6 +731,9 @@ impl App {
 
     fn tick(&mut self, ctx: &egui::Context) {
         self.small = App::small(ctx);
+        if crate::grafis::gambar(self.effects_ready()) {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
         self.system_news();
         while let Ok(m) = self.rx.try_recv() {
             match m {
@@ -1173,6 +1180,8 @@ impl App {
                 ctx.request_repaint_after(Duration::from_millis(300));
             }
         }
+        #[cfg(target_os = "android")]
+        self.keyboard.tempel.tampil(ctx);
     }
 }
 
@@ -1234,6 +1243,7 @@ impl eframe::App for App {
         }
         self.store.flush();
         self.store.end_session();
+        crate::grafis::selesai();
         self.update_on_exit();
     }
 }

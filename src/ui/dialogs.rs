@@ -496,7 +496,15 @@ impl App {
                     self.show_licenses = true;
                 }
                 let log = crate::catatan::berkas(&self.data);
-                if !crate::sistem::PONSEL && log.exists() && ui.button("Lihat log crash").on_hover_text("Hanya ada di komputer ini, tidak pernah dikirim").clicked() {
+                if crate::sistem::PONSEL {
+                    if log.exists()
+                        && ui.button("Salin log crash").clicked()
+                        && let Ok(t) = std::fs::read_to_string(&log)
+                    {
+                        ui.ctx().copy_text(t);
+                        self.say("Log crash disalin");
+                    }
+                } else if log.exists() && ui.button("Lihat log crash").on_hover_text("Hanya ada di komputer ini, tidak pernah dikirim").clicked() {
                     crate::sistem::reveal(&log.to_string_lossy());
                 }
             });

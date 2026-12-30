@@ -9,6 +9,8 @@ pub mod compositor;
 pub mod derive;
 pub mod export;
 pub mod figure;
+pub mod grafis;
+pub mod jejak;
 pub mod llm;
 pub mod look;
 pub mod matte;
