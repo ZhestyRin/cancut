@@ -29,6 +29,7 @@ pub mod sound;
 pub mod speech;
 pub mod store;
 pub mod style;
+pub mod susun;
 pub mod text;
 pub mod tools;
 pub mod translate;

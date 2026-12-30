@@ -82,6 +82,9 @@ fn periksa(folder: &Path, perangkat: &str, henti: &str, jejak: &[u8]) -> String 
     if let Some(t) = ringkas(jejak) {
         catatan::catat(&format!("tempat crash: {t}"));
     }
+    if let Some(f) = &l.fitur {
+        return grafis::pesan_fitur(f);
+    }
     match (l.saat_dibuka, l.kini) {
         (true, Some(j)) => format!("CanCut tertutup saat dibuka. Kali berikutnya CanCut memakai {}.", j.label()),
         (true, None) => "CanCut dihentikan saat dibuka, mungkin karena memori HP hampir habis. Tutup aplikasi lain, lalu buka lagi.".into(),
@@ -229,7 +232,7 @@ pub fn font(name: &str) -> &str {
 
 /// `None`: hasilnya menyusul sebagai `News::Picked`.
 pub fn pick(_: &str, _: &str, ext: &[&str], many: bool) -> Option<Vec<PathBuf>> {
-    let kind = if ext.contains(&"mp4") { "media" } else if ext.contains(&"png") { "foto" } else { "*/*" };
+    let kind = if ext.contains(&"mp4") { if ext.contains(&"png") { "media" } else { "video" } } else if ext.contains(&"png") { "foto" } else { "*/*" };
     if let Err(e) = minta("pilih", kind, if many { "banyak" } else { "" }) {
         KABAR.lock().unwrap().push(("gagal".into(), format!("{e:#}")));
     }

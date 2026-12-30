@@ -255,7 +255,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, o: Options) -> anyhow::Result<App> {
         if let Some(r) = &cc.wgpu_render_state {
-            crate::grafis::awasi(&r.device);
+            crate::grafis::awasi(&r.device, Default::default());
         }
         theme::setup(&cc.egui_ctx);
         let store = Store::new(o.data.clone())?;
@@ -592,16 +592,19 @@ impl App {
 
     pub fn import(&mut self, paths: Vec<PathBuf>) {
         let at = self.opened;
-        for p in paths {
-            self.importing += 1;
-            let tx = self.tx.clone();
-            let lib = self.lib.clone();
-            std::thread::spawn(move || {
-                let r = crate::media::probe(&p).map_err(|e| format!("{e:#}"));
-                let _ = tx.send(Msg::Media(at, r));
-                lib.ping();
-            });
-        }
+        self.importing += paths.len();
+        let (tx, lib) = (self.tx.clone(), self.lib.clone());
+        std::thread::spawn(move || {
+            // Dibaca bersamaan, tetapi masuk menurut urutan pilihan pengguna.
+            // Dibatasi, karena dari galeri bisa datang ratusan file sekaligus.
+            for few in paths.chunks(8) {
+                let v: Vec<_> = few.iter().cloned().map(|p| std::thread::spawn(move || crate::media::probe(&p).map_err(|e| format!("{e:#}")))).collect();
+                for r in v {
+                    let _ = tx.send(Msg::Media(at, r.join().unwrap_or_else(|_| Err("File ini tidak bisa dibaca".into()))));
+                    lib.ping();
+                }
+            }
+        });
     }
     pub(crate) fn pick_files(&mut self) {
         self.ask(Want::Media);
@@ -1244,6 +1247,7 @@ impl eframe::App for App {
         self.store.flush();
         self.store.end_session();
         crate::grafis::selesai();
+        crate::susun::lepas();
         self.update_on_exit();
     }
 }

@@ -113,6 +113,24 @@ fn starts(h: &H) -> Vec<(f64, f64)> {
     v
 }
 
+/// Media masuk menurut urutan pilihan pengguna, bukan menurut file yang lebih dulu selesai dibaca.
+#[test]
+fn impor_mempertahankan_urutan_pilihan() {
+    let mut h = start(&fresh("urutan-impor"));
+    let foto = |n: &str| {
+        let f = dir("urutan").join(n);
+        image::RgbImage::from_pixel(32, 32, image::Rgb([200, 30, 30])).save(&f).unwrap();
+        f
+    };
+    let v = vec![sync_clip(640, 360, 30, 6), foto("b.png"), sync_clip(320, 180, 30, 4), foto("a.png")];
+    for _ in 0..3 {
+        h.state_mut().new_project();
+        h.state_mut().import(v.clone());
+        until(&mut h, "semua media masuk", |h| h.state().p.media.len() == 4);
+        let dapat: Vec<_> = h.state().p.media.iter().map(|m| PathBuf::from(&m.path)).collect();
+        assert_eq!(dapat, v);
+    }
+}
 #[test]
 fn klik_impor_susun_potong_undo_tema() {
     let d = fresh("alur");

@@ -438,6 +438,14 @@ impl App {
             if ui.add_enabled(idle, egui::Checkbox::new(&mut proxy, "Mode proxy")).on_disabled_hover_text("Tunggu pekerjaan di latar selesai").on_hover_text("Salinan ringan dipakai saat mengedit supaya video 4K tetap lancar. Ekspor selalu memakai file asli.").changed() {
                 self.set_proxy(proxy);
             }
+            if let Some(f) = crate::susun::mati() {
+                ui.separator();
+                ui.label(bold("Fitur yang dimatikan"));
+                ui.label(format!("CanCut pernah tertutup saat kartu grafis menyiapkan {f}, jadi fitur itu dimatikan."));
+                if ui.button("Nyalakan lagi").on_hover_text("CanCut bisa tertutup lagi. Proyek Anda tetap disimpan otomatis.").clicked() {
+                    crate::susun::nyalakan();
+                }
+            }
             ui.separator();
             ui.label(bold("Subtitle otomatis"));
             self.model_picker(ui);

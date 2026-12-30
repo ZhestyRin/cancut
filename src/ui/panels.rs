@@ -207,6 +207,9 @@ impl App {
             ui.label(RichText::new("Menyiapkan contoh efek…").color(pal(ui.ctx()).dim).small());
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         }
+        if self.preview.as_ref().is_some_and(|p| p.hemat()) {
+            ui.label(RichText::new("Contoh efek tampil setelah efeknya dipakai").color(pal(ui.ctx()).dim).small());
+        }
         let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(format!("{} Cari", ic::MAGNIFYING_GLASS)).desired_width(ui.available_width() - 8.0));
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Cari"));
         let q = self.search.trim().to_lowercase();

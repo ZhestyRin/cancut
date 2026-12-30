@@ -876,12 +876,8 @@ impl App {
             i += 1.0;
             let t = cl.source_time(cl.start + ticks((((x - r.left()) + w * 0.5) / self.tl.zoom) as f64));
             let tex = match (&a.proxy, &*a.image.read().unwrap()) {
-                (Some(reel), _) if !reel.is_empty() => {
-                    // Dibulatkan ke seperempat detik supaya cache tetap kecil.
-                    let q = (reel.fps / 4.0).max(1.0) as usize;
-                    let k = (reel.index(t) / q * q).min(reel.len() - 1);
-                    self.thumb(ui, reel.id, k, || reel.decode(k).ok())
-                }
+                // Bagian yang proxynya belum jadi tetap memakai gambar sampulnya.
+                (Some(reel), _) if let Some(k) = reel.wakil(t) => self.thumb(ui, reel.id, k, || reel.decode(k).ok()),
                 (_, Some(f)) => self.thumb(ui, f.id, 0, || Some(crate::media::Frame::new(f.w, f.h, f.data.clone()))),
                 _ => None,
             };
