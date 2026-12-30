@@ -55,6 +55,7 @@ fn regresi_bug_path_traversal_store() {
         let mut s = Store::new(dir.clone()).unwrap();
         s.begin_session("proyek-aman").unwrap();
         assert_eq!(lock_count(), 1);
+        s.end_session();
     }
     assert_eq!(lock_count(), 0);
     let _ = std::fs::remove_dir_all(&dir);

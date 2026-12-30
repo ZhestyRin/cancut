@@ -330,7 +330,6 @@ impl Drop for Store {
         if let Some(w) = self.worker.take() {
             let _ = w.join();
         }
-        self.end_session();
     }
 }
 
