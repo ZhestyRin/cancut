@@ -26,6 +26,9 @@ pub fn ffmpeg_dir() -> Option<PathBuf> {
             c.push(d);
         }
         c.extend(crate::tools::dev_vendor().map(|d| d.join("ffmpeg")));
+        if let Some(paths) = std::env::var_os("PATH") {
+            c.extend(std::env::split_paths(&paths));
+        }
         c.into_iter().find(|d| d.join(program_file("ffmpeg")).exists() && d.join(program_file("ffprobe")).exists())
     })
     .clone()
