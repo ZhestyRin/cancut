@@ -650,7 +650,7 @@ impl App {
         let v: Vec<_> = self.entries.iter().take(4).cloned().collect();
         for (i, e) in v.iter().enumerate() {
             let r = Rect::from_min_size(r.min + vec2((one + 8.0) * i as f32, 0.0), vec2(one, one));
-            let resp = press(ui, r, &format!("Buka {}", e.name));
+            let resp = press(ui, r, &format!("buka-{}", e.id));
             let cover = self.cover(ui.ctx(), cover_path(&self.data, &e.id));
             let p = ui.painter();
             p.rect_filled(r, 12, c.raised);

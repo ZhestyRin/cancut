@@ -186,6 +186,9 @@ fn fill(q: &wgpu::Queue, t: &wgpu::Texture, data: &[u8], w: u32, h: u32, bpp: u3
 }
 /// f32 ke f16 untuk nilai positif.
 fn half(v: f32) -> u16 {
+    if !v.is_finite() || v <= 0.0 {
+        return 0;
+    }
     let b = v.clamp(0.0, 65504.0).to_bits();
     let e = ((b >> 23) & 0xff) as i32 - 112;
     if e <= 0 { 0 } else { (((e as u32) << 10) | ((b >> 13) & 0x3ff)) as u16 }
@@ -382,6 +385,10 @@ impl Compositor {
         let depth = self.depth << 56;
         let mut n: HashMap<u64, u32> = HashMap::new();
         for it in items {
+            let (tw, th) = it.tex.size();
+            if tw == 0 || th == 0 || tw > max || th > max {
+                continue;
+            }
             let id = it.layer.clip ^ depth;
             let k = n.entry(id).or_default();
             if let Tex::Group(g) = &it.tex {
@@ -392,16 +399,13 @@ impl Compositor {
         let mut order: Vec<((u64, u32), bool, bool, bool)> = vec![];
         let mut seen: HashMap<u64, u32> = HashMap::new();
         for it in items {
-            let mut key = || {
-                let n = seen.entry(it.layer.clip ^ depth).or_default();
-                *n += 1;
-                (it.layer.clip ^ depth, *n - 1)
-            };
             let (tw, th) = it.tex.size();
             if tw == 0 || th == 0 || tw > max || th > max {
                 continue;
             }
-            let k = key();
+            let n = seen.entry(it.layer.clip ^ depth).or_default();
+            let k = (it.layer.clip ^ depth, *n);
+            *n += 1;
             if it.layer.ghost > 0.0 {
                 self.prepare(k, it, sw, sh);
                 order.push((k, false, true, it.heavy()));
@@ -409,9 +413,10 @@ impl Compositor {
                 l.source = Source::Adjust;
                 l.fx = vec![Fx { kind: FxKind::Blur, amount: 0.35 + 0.65 * l.ghost, speed: 0.0 }];
                 (l.color, l.lut, l.filter, l.grade, l.stab, l.crop, l.flip_h, l.flip_v, l.scale) = (ColorAdj::default(), None, None, None, None, Crop::default(), false, false, 1.0);
-                let k = key();
-                self.prepare(k, &Item { layer: l, tex: Tex::Small, matte: None, lut: None, maps: None }, w, h);
-                order.push((k, false, false, false));
+                // Pakai kunci slot terpisah agar tidak menggeser urutan indeks klip (mis. dengan motion_blur).
+                let gk = (k.0 ^ (1u64 << 63), k.1);
+                self.prepare(gk, &Item { layer: l, tex: Tex::Small, matte: None, lut: None, maps: None }, w, h);
+                order.push((gk, false, false, false));
                 continue;
             }
             self.prepare(k, it, w, h);

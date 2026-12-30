@@ -515,13 +515,21 @@ impl App {
         self.say(if self.settings.snap { "Snap menyala" } else { "Snap mati" });
     }
     pub fn undo(&mut self) {
-        let l = self.editor.lock().unwrap().undo();
+        let (l, snap) = {
+            let mut e = self.editor.lock().unwrap();
+            (e.undo(), e.snapshot())
+        };
+        self.p = snap;
         if let Some(l) = l {
             self.say(format!("Diurungkan: {l}"));
         }
     }
     pub fn redo(&mut self) {
-        let l = self.editor.lock().unwrap().redo();
+        let (l, snap) = {
+            let mut e = self.editor.lock().unwrap();
+            (e.redo(), e.snapshot())
+        };
+        self.p = snap;
         if let Some(l) = l {
             self.say(format!("Diulangi: {l}"));
         }
@@ -681,6 +689,14 @@ impl App {
         self.opened += 1;
         self.importing = 0;
         self.starting = None;
+        self.want_subtitle = None;
+        self.want_scenes = None;
+        self.struck = Default::default();
+        self.ask_translate = false;
+        self.want = None;
+        if let Some(pv) = &mut self.preview {
+            pv.clear_drag();
+        }
         for m in &p.media {
             self.lib.asset(m);
         }
@@ -717,6 +733,15 @@ impl App {
         self.store.flush();
         self.store.end_session();
         self.in_project = false;
+        self.opened += 1;
+        self.want_subtitle = None;
+        self.want_scenes = None;
+        self.struck = Default::default();
+        self.ask_translate = false;
+        self.want = None;
+        if let Some(pv) = &mut self.preview {
+            pv.clear_drag();
+        }
         self.entries = self.store.list();
         self.search.clear();
         self.draw_cover(self.p.clone(), true);
@@ -829,8 +854,10 @@ impl App {
             }
             ctx.request_repaint();
         }
-        self.pending_subtitle();
-        self.pending_scenes();
+        if self.in_project {
+            self.pending_subtitle();
+            self.pending_scenes();
+        }
         self.watch_sample(ctx);
         self.auto_update();
         if self.lib.jobs.lock().unwrap().iter().any(|j| !j.finished.load(std::sync::atomic::Ordering::Relaxed)) || self.importing > 0 {
