@@ -16,7 +16,19 @@ pub const IZIN_MIK: &str = "Periksa izin mikrofon di pengaturan sistem.";
 pub fn read_at(f: &File, b: &mut [u8], at: u64) -> std::io::Result<usize> {
     FileExt::read_at(f, b, at)
 }
-pub fn quiet(_c: &mut Command) {}
+pub fn quiet(c: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    let ppid = unsafe { libc::getpid() };
+    unsafe {
+        c.pre_exec(move || {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            if libc::getppid() != ppid {
+                libc::_exit(1);
+            }
+            Ok(())
+        });
+    }
+}
 pub fn background(c: &mut Command) {
     use std::os::unix::process::CommandExt;
     unsafe {
@@ -71,16 +83,28 @@ pub fn video_dir() -> PathBuf {
 pub fn ui_fonts() -> [Option<(Vec<u8>, f32)>; 2] {
     let regular = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
     ]
     .into_iter()
     .find_map(|p| std::fs::read(p).ok())
     .map(|b| (b, 0.0));
     let bold = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
     ]
     .into_iter()
     .find_map(|p| std::fs::read(p).ok())
@@ -137,17 +161,28 @@ fn secret_path(name: &str) -> Result<PathBuf> {
     Ok(data_dir().join("rahasia").join(format!("{name}.key")))
 }
 pub fn secret_save(name: &str, secret: &str) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let p = secret_path(name)?;
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d)?;
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
     }
-    crate::store::write_atomic(&p, secret.trim().as_bytes())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+    let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("secret");
+    let tmp = p.with_file_name(format!(".{fname}.{}.tmp", crate::store::new_id()));
+    let res = (|| -> Result<()> {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        f.write_all(secret.trim().as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, &p)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    Ok(())
+    res
 }
 pub fn secret_load(name: &str) -> Option<String> {
     let p = secret_path(name).ok()?;

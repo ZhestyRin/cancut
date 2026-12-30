@@ -26,7 +26,18 @@ pub fn program(dir: &str, name: &str) -> Option<PathBuf> {
                 .into_iter()
                 .flat_map(|v| std::env::split_paths(&v).collect::<Vec<_>>())
                 .map(|p| p.join(&file))
-                .find(|p| p.is_file())
+                .find(|p| {
+                    if !p.is_file() {
+                        return false;
+                    }
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        return p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
+                    }
+                    #[cfg(not(unix))]
+                    true
+                })
         })
 }
 

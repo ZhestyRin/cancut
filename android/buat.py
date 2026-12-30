@@ -43,7 +43,7 @@ if "--tanpa-rust" not in sys.argv:
 pustaka = ROOT / "target/hp" / TRIPLE[abi] / ("debug" if uji else "release") / "libcancut.so"
 data = pustaka.read_bytes()
 nama = rumah.name
-for t in (f"\\Users\\{nama}", f"/Users/{nama}"):
+for t in (f"\\Users\\{nama}", f"/Users/{nama}", f"/home/{nama}"):
     data = data.replace(t.encode(), (t[:-len(nama)] + "x" * len(nama)).encode())
 rapi = kerja / "libcancut.so"
 rapi.write_bytes(data)

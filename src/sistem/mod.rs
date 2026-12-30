@@ -7,9 +7,9 @@ pub use self::windows::*;
 mod android;
 #[cfg(target_os = "android")]
 pub use self::android::*;
-#[cfg(all(unix, not(target_os = "android")))]
+#[cfg(target_os = "linux")]
 mod unix;
-#[cfg(all(unix, not(target_os = "android")))]
+#[cfg(target_os = "linux")]
 pub use self::unix::*;
 
 /// Benar di HP: file dipilih dan disimpan lewat aplikasi, bukan lewat jendela folder.
