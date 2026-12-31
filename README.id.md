@@ -25,6 +25,12 @@ Tanpa watermark. Tanpa wajib punya akun. File Anda tetap di perangkat.
 
 ## ⚡ Sorotan
 
+<img src="docs/gambar/demo-agent.gif" width="100%" alt="Agent AI CanCut memasang keyframe, transisi, dan teks di timeline dengan kursornya sendiri">
+
+Tulis keinginan Anda, lalu lihat Agent AI mengedit. Di proyek sungguhan ini, ia menyusun 58 foto menjadi video 3 menit, lalu menambahkan 116 keyframe, 11 transisi, dan 63 teks.
+
+<sub>Kursor yang terlihat ada di [0.5.4 beta](https://github.com/thumanggors/cancut/releases/tag/v0.5.4-beta3). Rekaman dipercepat, dan foto serta nama disamarkan demi privasi.</sub>
+
 <img src="docs/gambar/demo-filter.gif" width="100%" alt="Mengganti filter di CanCut saat video sedang diputar">
 
 Ganti filter sambil videonya jalan. Pratinjau dan hasil ekspor digambar oleh mesin yang sama, jadi yang Anda lihat adalah yang Anda dapat.

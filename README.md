@@ -25,6 +25,12 @@ English • [Bahasa Indonesia](README.id.md)
 
 ## ⚡ Highlights
 
+<img src="docs/gambar/demo-agent.gif" width="100%" alt="The CanCut AI agent adding keyframes, transitions and text on the timeline with its own cursor">
+
+Tell the AI agent what you want and watch it edit. In this real project it arranged 58 photos into a 3-minute video, then added 116 keyframes, 11 transitions and 63 text clips.
+
+<sub>The visible cursor is in the [0.5.4 beta](https://github.com/thumanggors/cancut/releases/tag/v0.5.4-beta3). The recording is sped up, and the photos and names are blurred for privacy.</sub>
+
 <img src="docs/gambar/demo-filter.gif" width="100%" alt="Switching filters in CanCut while the video plays">
 
 Swap filters while the video plays. The preview and the export are drawn by the same engine, so what you see is what you get.
