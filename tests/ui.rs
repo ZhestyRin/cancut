@@ -2199,3 +2199,29 @@ fn outro_dinyalakan_pengguna() {
     std::thread::sleep(Duration::from_millis(300));
     shot(&mut hp, "hp-outro-pemutar");
 }
+
+/// MKV yang membawa subtitle: pengguna diberi tahu, lalu memilih satu dan isinya menjadi teks di timeline.
+#[test]
+fn subtitle_di_dalam_mkv_diambil_lewat_layar() {
+    let d = fresh("subtitle-mkv");
+    let (a, b) = (d.join("a.srt"), d.join("b.srt"));
+    std::fs::write(&a, "1\n00:00:00,500 --> 00:00:01,500\nHalo semua\n\n2\n00:00:02,000 --> 00:00:03,000\nSampai jumpa\n").unwrap();
+    std::fs::write(&b, "1\n00:00:00,500 --> 00:00:01,500\nHello all\n").unwrap();
+    let f = d.join("film.mkv");
+    ff(&["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=4", "-i", a.to_str().unwrap(), "-i", b.to_str().unwrap(), "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:s", "srt", "-metadata:s:s:0", "language=ind", "-metadata:s:s:1", "language=eng"], &f);
+    let mut h = start(&d);
+    project_with(&mut h, &[f]);
+    until(&mut h, "kabar subtitle", |h| h.query_by_label_contains("membawa 2 subtitle").is_some());
+    let m = h.state().p.media[0].id;
+    h.state_mut().run(Command::AddClip { media: m, track: None, start: Some(0.0), src_in: None, src_out: None });
+    click(&mut h, "Tab Subtitle");
+    reach(&mut h, "Ambil subtitle dari dalam video");
+    until(&mut h, "pilihan subtitle", |h| h.query_by_label("2. Inggris").is_some());
+    shot(&mut h, "90-subtitle-mkv");
+    click(&mut h, "1. Indonesia");
+    until(&mut h, "teks di timeline", |h| h.state().p.clips().filter(|c| c.text().is_some()).count() == 2);
+    let p = h.state().p.clone();
+    let v: Vec<(f64, String)> = p.clips().filter_map(|c| Some((secs(c.start), c.text()?.text.clone()))).collect();
+    assert_eq!(v, [(0.5, "Halo semua".into()), (2.0, "Sampai jumpa".into())]);
+    shot(&mut h, "91-subtitle-mkv-jadi");
+}

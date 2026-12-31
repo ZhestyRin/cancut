@@ -173,6 +173,10 @@ pub(crate) enum Msg {
     Hits(Result<(Vec<crate::pustaka::Hit>, u64), String>),
     Rights(Result<Vec<(String, crate::pustaka::Rights, String)>, String>),
     Lyrics(u64, Result<Vec<(Ticks, Ticks, String)>, String>),
+    /// Subtitle dari dalam video: (proyek, media, hasil).
+    Dalam(u64, u64, Result<naskah::Dalam, String>),
+    /// MKV yang baru diimpor membawa sekian subtitle teks.
+    AdaSubtitle(u64, usize),
     /// Media dari tombol + dan Overlay di HP.
     Placed(u64, bool, Result<Vec<Media>, String>),
 }
@@ -197,6 +201,8 @@ pub struct App {
     seen_revision: u64,
     mix_state: (u64, u64),
     pub(crate) player: Player,
+    /// Galat suara yang sudah diberitahukan.
+    galat_suara: Option<String>,
     mixer: Arc<Mixer>,
     pub playhead: Ticks,
     pub selection: Vec<u64>,
@@ -305,6 +311,7 @@ impl App {
             seen_revision: 0,
             mix_state: (u64::MAX, 0),
             player: Player::new(o.sound),
+            galat_suara: None,
             mixer: Default::default(),
             playhead: 0,
             selection: vec![],
@@ -459,6 +466,7 @@ impl App {
         let mut last = None;
         for m in v {
             self.lib.asset(&m);
+            self.kabari_subtitle(&m);
             let seen = m.kind != MediaKind::Audio;
             let Some(id) = self.run_merged(Command::AddMedia { media: m }, key.clone()).and_then(|v| v["media"].as_u64()) else { break };
             let lift = over && seen;
@@ -709,6 +717,7 @@ impl App {
     pub(crate) fn open(&mut self, p: Project) {
         self.player.pause();
         self.opened += 1;
+        self.naskah.lupakan_video();
         self.importing = 0;
         self.starting = None;
         for m in &p.media {
@@ -773,6 +782,7 @@ impl App {
                     match r {
                         Ok(m) => {
                             self.lib.asset(&m);
+                            self.kabari_subtitle(&m);
                             self.run(Command::AddMedia { media: m });
                         }
                         Err(e) => self.fail(e),
@@ -791,6 +801,9 @@ impl App {
                 Msg::Hits(r) => self.hits(r),
                 Msg::Rights(r) => self.checked(r),
                 Msg::Lyrics(clip, r) => self.sung(clip, r),
+                Msg::Dalam(at, ..) | Msg::AdaSubtitle(at, _) if at != self.opened => {}
+                Msg::Dalam(_, m, r) => self.subtitle_video(m, r),
+                Msg::AdaSubtitle(_, n) => self.say(format!("Video ini membawa {n} subtitle. Taruh di timeline, lalu ambil di tab Subtitle.")),
                 Msg::Placed(at, ..) if at != self.opened => {}
                 Msg::Placed(_, over, r) => match r {
                     Ok(v) => self.place_media(v, over),
@@ -864,6 +877,14 @@ impl App {
             }
         }
         if self.player.playing() {
+            self.player.jaga();
+            let galat = self.player.galat().map(String::from);
+            if galat != self.galat_suara {
+                if let Some(g) = &galat {
+                    self.fail(format!("Suara tidak bisa diputar ({g}). Periksa perangkat suara dan tutup aplikasi lain yang memakainya; CanCut mencobanya lagi otomatis. Hasil ekspor tidak terpengaruh."));
+                }
+                self.galat_suara = galat;
+            }
             self.playhead = self.player.position().max(0);
             if self.playhead >= self.tayang.duration() {
                 self.playhead = self.tayang.duration();

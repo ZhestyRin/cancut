@@ -250,8 +250,8 @@ impl App {
                             ui.painter().rect_filled(Rect::from_min_size(pos2(r.left(), y), vec2(56.0, 4.0)), 2, c.raised);
                             ui.painter().rect_filled(Rect::from_min_size(pos2(r.left(), y), vec2(56.0 * k, 4.0)), 2, if k > 0.97 { c.danger } else { c.ok });
                         }
-                        if !self.player.has_device {
-                            ui.label(RichText::new(ic::SPEAKER_SLASH).color(c.dim)).on_hover_text("Tidak ada perangkat suara");
+                        if !self.player.has_device() {
+                            ui.label(RichText::new(ic::SPEAKER_SLASH).color(c.danger)).on_hover_text(format!("Suara tidak bisa diputar: {}", self.player.galat().unwrap_or("dimatikan")));
                         }
                     });
                 });
