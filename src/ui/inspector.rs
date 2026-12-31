@@ -546,7 +546,7 @@ impl App {
         });
         if text && !cl.text().is_some_and(super::cards::is_sticker) {
             section(ui, "Teks jadi suara", false, |ui| {
-                let ok = self.voice_picker(ui);
+                let ok = self.pembaca_teks(ui);
                 if ui.add_enabled(ok, egui::Button::new(format!("{} Bacakan teks ini", ic::SPEAKER_HIGH))).clicked()
                     && let Some(t) = cl.text()
                 {

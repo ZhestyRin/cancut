@@ -1262,6 +1262,34 @@ fn teks_panjang_tidak_menutup_buat_suara_di_hp() {
     until(&mut h, "suara masuk timeline", |h| h.state().p.clips().count() == 1);
 }
 
+/// Teks yang dipilih di timeline juga bisa dibacakan Gemini, dan jalan ke pemasangan kuncinya jelas.
+#[test]
+fn suara_gemini_dari_teks_yang_dipilih() {
+    unsafe { std::env::set_var("CANCUT_SUARA_GEMINI_KUNCI", format!("uji-panel-{}", std::process::id())) };
+    let d = fresh("suara-gemini-panel");
+    let mut h = start(&d);
+    let ai = ai::Ai::baru(vec![]);
+    let (_, [satu, _]) = siap_agent(&mut h, &ai);
+    h.state_mut().selection = vec![satu];
+    h.run_steps(4);
+    if h.query_by_label("Teks jadi suara").is_none() {
+        click(&mut h, "Halaman Gerak");
+    }
+    h.get_by_label("Teks jadi suara").scroll_to_me();
+    h.run_steps(8);
+    click(&mut h, "Teks jadi suara");
+    h.run_steps(20);
+    assert!(h.query_by_label_contains("Bacakan teks ini").is_some());
+    h.get_by_label("Suara Gemini (AI)").scroll_to_me();
+    h.run_steps(8);
+    click(&mut h, "Suara Gemini (AI)");
+    shot(&mut h, "96-gemini-panel-kanan");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label_contains("Bacakan teks ini")).is_disabled(), "tanpa kunci belum bisa dibacakan");
+    click_part(&mut h, "Pasang API key Gemini");
+    shot(&mut h, "97-gemini-pasang-kunci");
+    assert!(h.query_by_label_contains("Ambil API key gratis").is_some() && h.query_by_label("Tempel").is_some());
+}
+
 /// Enam langkah suara Gemini di layar HP: buka halaman kunci, Tempel, pilih suara, pilih gaya, tulis, Buat suara.
 #[test]
 fn suara_gemini_dari_kunci_sampai_timeline() {
@@ -1292,7 +1320,7 @@ fn suara_gemini_dari_kunci_sampai_timeline() {
     click(&mut h, "Bagian Teks jadi suara");
     // Bawaannya tetap suara perangkat.
     assert!(h.query_by_label_contains("Dibacakan oleh").is_some());
-    click(&mut h, "Gemini");
+    click(&mut h, "Suara Gemini (AI)");
     shot(&mut h, "hp-60-gemini-kunci");
     assert!(h.query_by_label_contains("Ambil API key gratis").is_some() && h.query_by_label("Buat suara").is_none());
     // Tempelan yang datang tanpa menekan Tempel diabaikan.
