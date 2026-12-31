@@ -1,0 +1,46 @@
+# Menghitung peringkat CanCut menurut jumlah bintang di topik GitHub, untuk lencana di README.
+# Angkanya disimpan di cabang "lencana" supaya cabang utama tidak berubah dan tidak memicu rilis.
+name: Hitung peringkat
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: peringkat
+  cancel-in-progress: false
+jobs:
+  hitung:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Hitung dan simpan
+        shell: bash
+        run: |
+          bintang=$(gh api "repos/$REPO" --jq .stargazers_count)
+          cari() { gh api -X GET search/repositories -f q="$1" -f per_page=1 --jq 'if .incomplete_results then "tidak lengkap" else .total_count end'; }
+          lencana() {
+            # Peringkat hanya berlaku bila CanCut sendiri memang terdaftar di topik itu.
+            [ "$(cari "$1 repo:$REPO")" = 1 ] || { echo "::error::CanCut tidak ditemukan di: $1" >&2; return 1; }
+            atas=$(cari "$1 stars:>$bintang")
+            [[ "$atas" =~ ^[0-9]+$ ]] || { echo "::error::Peringkat tidak terbaca: $1" >&2; return 1; }
+            printf '{"schemaVersion":1,"label":"%s","message":"#%d by stars","color":"C99700"}' "$2" "$((atas + 1))"
+          }
+          indonesia=$(lencana "topic:indonesia language:rust" "GitHub topic indonesia (Rust)")
+          editor=$(lencana "topic:video-editor language:rust" "GitHub topic video-editor (Rust)")
+          echo "$indonesia"; echo "$editor"
+          baru=(-f "tree[][path]=indonesia.json" -f "tree[][mode]=100644" -f "tree[][type]=blob" -f "tree[][content]=$indonesia" -f "tree[][path]=video-editor.json" -f "tree[][mode]=100644" -f "tree[][type]=blob" -f "tree[][content]=$editor")
+          pohon=$(gh api "repos/$REPO/git/trees" "${baru[@]}" --jq .sha)
+          if induk=$(gh api "repos/$REPO/git/ref/heads/lencana" --jq .object.sha 2> /dev/null); then
+            lama=$(gh api "repos/$REPO/git/commits/$induk" --jq .tree.sha)
+            if [ "$lama" = "$pohon" ]; then echo "Peringkat tidak berubah."; exit 0; fi
+            simpan=$(gh api "repos/$REPO/git/commits" -f message="Perbarui peringkat" -f tree="$pohon" -f "parents[]=$induk" --jq .sha)
+            gh api -X PATCH "repos/$REPO/git/refs/heads/lencana" -f sha="$simpan" --silent
+          else
+            simpan=$(gh api "repos/$REPO/git/commits" -f message="Peringkat pertama" -f tree="$pohon" --jq .sha)
+            gh api "repos/$REPO/git/refs" -f ref=refs/heads/lencana -f sha="$simpan" --silent
+          fi
