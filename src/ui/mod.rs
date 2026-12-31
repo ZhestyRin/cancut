@@ -25,6 +25,7 @@ pub mod skop;
 mod suara;
 pub mod tempel;
 pub mod theme;
+mod warna;
 mod timeline;
 mod updates;
 pub use awal::Start;
@@ -268,6 +269,7 @@ pub struct App {
     pub(crate) bicara: bicara::Bicara,
     pub(crate) prompter: suara::Prompter,
     pub(crate) naskah: naskah::State,
+    pub(crate) warna: warna::State,
     pub(crate) konversi: konversi::State,
     /// Klip yang diketuk menambah pilihan, bukan menggantinya (HP).
     pub(crate) multi: bool,
@@ -362,6 +364,7 @@ impl App {
             bicara: Default::default(),
             prompter: Default::default(),
             naskah: Default::default(),
+            warna: Default::default(),
             konversi: Default::default(),
             multi: false,
             logo: {
@@ -737,6 +740,7 @@ impl App {
         self.playhead = 0;
         self.tl = Default::default();
         self.tl.fit = true;
+        self.warna.proyek_baru();
         // Agent yang masih bekerja untuk proyek sebelumnya dihentikan.
         self.agent.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         self.agent.reset();
@@ -769,6 +773,7 @@ impl App {
 
     fn tick(&mut self, ctx: &egui::Context) {
         self.small = App::small(ctx);
+        self.tema_warna(ctx);
         if crate::grafis::gambar(self.effects_ready()) {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
@@ -945,6 +950,10 @@ impl App {
         if hit(none, Key::Space) {
             self.toggle_play();
         }
+        if self.layar_warna() {
+            self.keys_warna(ctx);
+            return self.keys_jalan(ctx);
+        }
         // Yang memakai Shift diperiksa dulu: Ctrl+B juga cocok saat Shift ditekan.
         if hit(ctrl | shift, Key::B) {
             self.split_all();
@@ -1012,6 +1021,12 @@ impl App {
                 self.selection.clear();
             }
         }
+        self.keys_jalan(ctx);
+    }
+    /// Pindah garis putar dengan papan ketik.
+    fn keys_jalan(&mut self, ctx: &egui::Context) {
+        let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
         let f = self.p.frame_ticks();
         for (k, d) in [(Key::ArrowLeft, -1), (Key::ArrowRight, 1)] {
             if hit(shift, k) {
@@ -1119,6 +1134,7 @@ impl App {
     pub(crate) fn set_theme(&mut self, ctx: &egui::Context, t: &str) {
         self.settings.theme = t.into();
         theme::apply(ctx, t);
+        self.tema_berubah();
         self.save_settings();
     }
     /// Pilihan warna aksen: siap pakai atau bebas.
@@ -1328,7 +1344,7 @@ impl eframe::App for App {
             return;
         }
         #[cfg(target_os = "android")]
-        self.bars(self.settings.theme != "light");
+        self.bars(self.settings.theme != "light" || self.mode_warna());
         self.keys(&ctx);
         if self.full {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(c.stage)).show(ui, |ui| self.preview_panel(ui));
@@ -1337,6 +1353,11 @@ impl eframe::App for App {
         }
         if self.small {
             self.phone(ui);
+            self.overlays(&ctx);
+            return;
+        }
+        if self.layar_warna() {
+            self.warna(ui);
             self.overlays(&ctx);
             return;
         }
