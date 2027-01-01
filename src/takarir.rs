@@ -1,7 +1,9 @@
-//! Berkas takarir: baca dan tulis SRT, VTT, LRC, dan TXT berwaktu; cari teks; dan temukan kata pengisi.
+//! Berkas takarir: baca dan tulis SRT, VTT, ASS/SSA, LRC, dan TXT berwaktu; cari teks; dan temukan kata pengisi.
+use crate::commands::StyledSubtitle;
 use crate::media::Pcm;
 use crate::model::*;
 use anyhow::{Result, bail};
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 pub type Line = (Ticks, Ticks, String);
@@ -66,8 +68,12 @@ fn plain(s: &str) -> String {
     o.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").trim().to_string()
 }
 
-/// Isi SRT, VTT, LRC, atau TXT yang tiap barisnya diawali waktu.
+/// Isi SRT, VTT, ASS/SSA, LRC, atau TXT yang tiap barisnya diawali waktu.
 pub fn read(s: &str) -> Result<Vec<Line>> {
+    if is_ass(s) {
+        let ass = read_ass(s, (1920, 1080))?;
+        return Ok(ass.cues.into_iter().map(|c| (c.start, c.end, c.style.text)).collect());
+    }
     let lines: Vec<&str> = s.lines().map(str::trim_end).collect();
     let mut v: Vec<(f64, Option<f64>, String)> = vec![];
     // Dalam SRT dan VTT, baris kosong menutup sebuah takarir.
@@ -116,6 +122,646 @@ fn add(t: &mut String, l: &str) {
         }
         t.push_str(&l);
     }
+}
+
+// ---------- ASS / SSA ----------
+
+/// Satu baris subtitle dari file `.ass` atau `.ssa` beserta gaya dan posisinya.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssCue {
+    pub start: Ticks,
+    pub end: Ticks,
+    pub style: TextStyle,
+    pub x: f32,
+    pub y: f32,
+    pub opacity: f32,
+    pub fade_in: Ticks,
+    pub fade_out: Ticks,
+    pub layer: i32,
+}
+
+/// Hasil impor `.ass` / `.ssa`, termasuk daftar huruf yang dipakai dan tag yang belum didukung.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssImport {
+    pub cues: Vec<AssCue>,
+    pub fonts: Vec<String>,
+    pub unsupported: Vec<String>,
+}
+impl AssImport {
+    pub fn to_styled_subtitles(&self) -> Vec<StyledSubtitle> {
+        self.cues
+            .iter()
+            .map(|c| StyledSubtitle {
+                start: secs(c.start),
+                end: secs(c.end),
+                style: c.style.clone(),
+                x: c.x,
+                y: c.y,
+                opacity: c.opacity,
+                fade_in: secs(c.fade_in),
+                fade_out: secs(c.fade_out),
+            })
+            .collect()
+    }
+}
+
+/// Benar bila isi teks adalah berkas SubStation Alpha (`.ass` / `.ssa`).
+pub fn is_ass(s: &str) -> bool {
+    s.lines().take(200).any(|l| {
+        let t = l.trim();
+        t.eq_ignore_ascii_case("[Script Info]")
+            || t.eq_ignore_ascii_case("[V4+ Styles]")
+            || t.eq_ignore_ascii_case("[V4 Styles]")
+            || t.eq_ignore_ascii_case("[Events]")
+            || t.len() >= 9 && t[..9].eq_ignore_ascii_case("dialogue:")
+    })
+}
+
+#[derive(Clone, Debug)]
+struct AssStyle {
+    font: String,
+    fontsize: f32,
+    primary_color: [u8; 3],
+    primary_opacity: f32,
+    outline_color: [u8; 3],
+    back_color: [u8; 3],
+    back_opacity: f32,
+    bold: bool,
+    italic: bool,
+    spacing: f32,
+    border_style: u8,
+    outline: f32,
+    shadow: f32,
+    /// Perataan ASS numpad 1..9.
+    alignment: u8,
+    margin_l: f32,
+    margin_r: f32,
+    margin_v: f32,
+}
+impl Default for AssStyle {
+    fn default() -> Self {
+        Self {
+            font: "Arial".into(),
+            fontsize: 20.0,
+            primary_color: [255, 255, 255],
+            primary_opacity: 1.0,
+            outline_color: [0, 0, 0],
+            back_color: [0, 0, 0],
+            back_opacity: 0.5,
+            bold: false,
+            italic: false,
+            spacing: 0.0,
+            border_style: 1,
+            outline: 2.0,
+            shadow: 2.0,
+            alignment: 2,
+            margin_l: 10.0,
+            margin_r: 10.0,
+            margin_v: 10.0,
+        }
+    }
+}
+
+/// Konversi nomor perataan SSA v4 (1..11) ke ASS v4+ (numpad 1..9).
+fn ssa_to_ass_align(n: i32) -> u8 {
+    match n {
+        1 => 1,
+        2 => 2,
+        3 => 3,
+        5 => 7,
+        6 => 8,
+        7 => 9,
+        9 => 4,
+        10 => 5,
+        11 => 6,
+        _ => 2,
+    }
+}
+
+/// Baca warna ASS/SSA: `&HAABBGGRR`, `&HBBGGRR&`, atau bilangan desimal SSA.
+/// Mengembalikan `(RGB, opasitas 0..1)`.
+fn ass_color(s: &str) -> Option<([u8; 3], f32)> {
+    let t = s.trim().trim_end_matches('&');
+    let val: u32 = if let Some(hex) = t.strip_prefix("&H").or_else(|| t.strip_prefix("&h")).or_else(|| t.strip_prefix('H')).or_else(|| t.strip_prefix('h')) {
+        u32::from_str_radix(hex.trim(), 16).ok()?
+    } else if let Ok(v) = t.parse::<i64>() {
+        v as u32
+    } else {
+        return None;
+    };
+    let r = (val & 0xFF) as u8;
+    let g = ((val >> 8) & 0xFF) as u8;
+    let b = ((val >> 16) & 0xFF) as u8;
+    let aa = ((val >> 24) & 0xFF) as u8;
+    Some(([r, g, b], 1.0 - aa as f32 / 255.0))
+}
+
+/// Baca satu byte transparansi ASS (`&HAA&`), 0x00 = penuh, 0xFF = transparan.
+fn ass_alpha(s: &str) -> Option<f32> {
+    let t = s.trim().trim_end_matches('&');
+    let hex = t.strip_prefix("&H").or_else(|| t.strip_prefix("&h")).or_else(|| t.strip_prefix('H')).or_else(|| t.strip_prefix('h')).unwrap_or(t);
+    let aa = u8::from_str_radix(hex.trim(), 16).ok()?;
+    Some(1.0 - aa as f32 / 255.0)
+}
+
+fn ass_bool(s: &str) -> bool {
+    match s.trim().parse::<i32>() {
+        Ok(0) | Err(_) => false,
+        Ok(v) if v > 1 => v >= 600,
+        Ok(_) => true,
+    }
+}
+
+fn ass_time(s: &str) -> Option<f64> {
+    let t = s.trim();
+    if t.starts_with('-') {
+        return Some(0.0);
+    }
+    stamp(t).map(|(sec, _)| sec)
+}
+
+fn parse_two_f32(s: &str) -> Option<(f32, f32)> {
+    let inner = s.strip_prefix('(')?.split(')').next()?;
+    let (a, b) = inner.split_once(',')?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+#[derive(Default)]
+struct InlineState {
+    pos: Option<(f32, f32)>,
+    fade_in_ms: f64,
+    fade_out_ms: f64,
+}
+
+fn apply_tag(tag: &str, st: &mut AssStyle, base: &AssStyle, styles: &HashMap<String, AssStyle>, inline: &mut InlineState, drawing: &mut bool, unsupported: &mut BTreeSet<&'static str>) {
+    let t = tag.trim();
+    if t.is_empty() {
+        return;
+    }
+    // Urutan penting: awalan lebih panjang diperiksa lebih dulu.
+    if let Some(rest) = t.strip_prefix("pos") {
+        if let Some(p) = parse_two_f32(rest) {
+            inline.pos = Some(p);
+        }
+    } else if let Some(rest) = t.strip_prefix("move") {
+        if rest.starts_with('(') {
+            unsupported.insert("\\move");
+            if let Some(p) = parse_two_f32(rest) {
+                inline.pos = Some(p);
+            }
+        }
+    } else if let Some(rest) = t.strip_prefix("fad") {
+        if rest.starts_with('e') {
+            unsupported.insert("\\fade");
+        } else if let Some((a, b)) = parse_two_f32(rest) {
+            inline.fade_in_ms = a.max(0.0) as f64;
+            inline.fade_out_ms = b.max(0.0) as f64;
+        }
+    } else if let Some(rest) = t.strip_prefix("an") {
+        if let Ok(n) = rest.trim().parse::<u8>()
+            && (1..=9).contains(&n)
+        {
+            st.alignment = n;
+        }
+    } else if let Some(rest) = t.strip_prefix("alpha") {
+        if let Some(op) = ass_alpha(rest) {
+            st.primary_opacity = op;
+        }
+    } else if let Some(rest) = t.strip_prefix("1a") {
+        if let Some(op) = ass_alpha(rest) {
+            st.primary_opacity = op;
+        }
+    } else if let Some(rest) = t.strip_prefix("1c") {
+        if let Some((rgb, _)) = ass_color(rest) {
+            st.primary_color = rgb;
+        }
+    } else if let Some(rest) = t.strip_prefix("3c") {
+        if let Some((rgb, _)) = ass_color(rest) {
+            st.outline_color = rgb;
+        }
+    } else if let Some(rest) = t.strip_prefix("4c") {
+        if let Some((rgb, _)) = ass_color(rest) {
+            st.back_color = rgb;
+        }
+    } else if let Some(rest) = t.strip_prefix("fn") {
+        let name = rest.trim();
+        st.font = if name.is_empty() { base.font.clone() } else { name.to_string() };
+    } else if let Some(rest) = t.strip_prefix("fsp") {
+        if let Ok(v) = rest.trim().parse::<f32>() {
+            st.spacing = v;
+        }
+    } else if let Some(rest) = t.strip_prefix("fscx").or_else(|| t.strip_prefix("fscy")) {
+        let _ = rest;
+        unsupported.insert("\\fscx/\\fscy");
+    } else if let Some(rest) = t.strip_prefix("fs") {
+        if let Ok(v) = rest.trim().parse::<f32>()
+            && v > 0.0
+        {
+            st.fontsize = v;
+        }
+    } else if let Some(rest) = t.strip_prefix("bord") {
+        if let Ok(v) = rest.trim().parse::<f32>() {
+            st.outline = v.max(0.0);
+        }
+    } else if let Some(rest) = t.strip_prefix("shad") {
+        if let Ok(v) = rest.trim().parse::<f32>() {
+            st.shadow = v.max(0.0);
+        }
+    } else if t.starts_with("clip(") || t.starts_with("iclip(") {
+        unsupported.insert("\\clip");
+    } else if t.starts_with("t(") {
+        unsupported.insert("\\t");
+    } else if t.starts_with("org(") {
+        unsupported.insert("\\org");
+    } else if t.starts_with("blur") || t.starts_with("be") {
+        unsupported.insert("\\blur");
+    } else if t.starts_with("frz") || t.starts_with("frx") || t.starts_with("fry") || t.starts_with("fr") {
+        unsupported.insert("\\fr");
+    } else if t.starts_with("kf") || t.starts_with("ko") || t.starts_with('K') || (t.starts_with('k') && t[1..].chars().next().is_some_and(|c| c.is_ascii_digit())) {
+        unsupported.insert("\\k (karaoke)");
+    } else if let Some(rest) = t.strip_prefix('p')
+        && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+    {
+        if let Ok(n) = rest.trim().parse::<u32>() {
+            *drawing = n > 0;
+            if *drawing {
+                unsupported.insert("\\p (vektor)");
+            }
+        }
+    } else if let Some(rest) = t.strip_prefix('c')
+        && (rest.starts_with('&') || rest.starts_with('H') || rest.starts_with('h'))
+    {
+        if let Some((rgb, _)) = ass_color(rest) {
+            st.primary_color = rgb;
+        }
+    } else if let Some(rest) = t.strip_prefix('b')
+        && rest.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-')
+    {
+        st.bold = ass_bool(rest);
+    } else if let Some(rest) = t.strip_prefix('i')
+        && rest.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-')
+    {
+        st.italic = ass_bool(rest);
+    } else if let Some(rest) = t.strip_prefix('a')
+        && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+    {
+        if let Ok(n) = rest.trim().parse::<i32>() {
+            st.alignment = ssa_to_ass_align(n);
+        }
+    } else if let Some(rest) = t.strip_prefix('r')
+        && !t.starts_with("rb")
+    {
+        let name = rest.trim().to_lowercase();
+        *st = if name.is_empty() { base.clone() } else { styles.get(&name).cloned().unwrap_or_else(|| base.clone()) };
+    }
+}
+
+/// Baca teks dialog ASS/SSA: pisahkan blok `{...}`, terapkan tag yang didukung, dan ubah `\N`/`\n`/`\h`.
+fn parse_ass_text(raw: &str, base: &AssStyle, styles: &HashMap<String, AssStyle>, unsupported: &mut BTreeSet<&'static str>) -> (String, AssStyle, InlineState) {
+    let mut st = base.clone();
+    let mut inline = InlineState::default();
+    let mut out = String::with_capacity(raw.len());
+    let mut drawing = false;
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            if let Some(end) = raw[i + 1..].find('}') {
+                let block = &raw[i + 1..i + 1 + end];
+                // Blok override berisi tag diawali '\'; blok tanpa '\' adalah komentar.
+                if block.contains('\\') {
+                    // Pisahkan per '\', tetapi jaga tanda kurung (mis. \t(0,500,\fs40)).
+                    let mut start = None;
+                    let mut depth = 0i32;
+                    for (idx, ch) in block.char_indices() {
+                        match ch {
+                            '(' => depth += 1,
+                            ')' if depth > 0 => depth -= 1,
+                            '\\' if depth == 0 => {
+                                if let Some(s) = start {
+                                    apply_tag(&block[s..idx], &mut st, base, styles, &mut inline, &mut drawing, unsupported);
+                                }
+                                start = Some(idx + 1);
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(s) = start {
+                        apply_tag(&block[s..], &mut st, base, styles, &mut inline, &mut drawing, unsupported);
+                    }
+                }
+                i += end + 2;
+                continue;
+            }
+        }
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'N' => {
+                    if !drawing {
+                        out.push('\n');
+                    }
+                    i += 2;
+                    continue;
+                }
+                b'n' => {
+                    if !drawing {
+                        out.push(' ');
+                    }
+                    i += 2;
+                    continue;
+                }
+                b'h' => {
+                    if !drawing {
+                        out.push('\u{00A0}');
+                    }
+                    i += 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let ch = raw[i..].chars().next().unwrap();
+        if !drawing {
+            out.push(ch);
+        }
+        i += ch.len_utf8();
+    }
+    (out.trim().to_string(), st, inline)
+}
+
+/// Baca file subtitle `.ass` atau `.ssa` lengkap dengan gaya dasar, posisi, dan skala terhadap `canvas`.
+pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Sec {
+        None,
+        Info,
+        StylesV4Plus,
+        StylesV4,
+        Events,
+    }
+    let mut sec = Sec::None;
+    let mut play_res_x: Option<f32> = None;
+    let mut play_res_y: Option<f32> = None;
+    let mut style_cols: Vec<String> = vec![];
+    let mut event_cols: Vec<String> = vec![];
+    let mut styles: HashMap<String, AssStyle> = HashMap::new();
+    let mut raw_events: Vec<(usize, i32, f64, f64, String, f32, f32, f32, String)> = vec![];
+
+    for (line_idx, raw_line) in s.lines().enumerate() {
+        let l = raw_line.trim();
+        if l.is_empty() || l.starts_with(';') || l.starts_with("!:") {
+            continue;
+        }
+        if l.starts_with('[') && l.ends_with(']') {
+            sec = if l.eq_ignore_ascii_case("[Script Info]") {
+                Sec::Info
+            } else if l.eq_ignore_ascii_case("[V4+ Styles]") {
+                style_cols.clear();
+                Sec::StylesV4Plus
+            } else if l.eq_ignore_ascii_case("[V4 Styles]") {
+                style_cols.clear();
+                Sec::StylesV4
+            } else if l.eq_ignore_ascii_case("[Events]") {
+                event_cols.clear();
+                Sec::Events
+            } else {
+                Sec::None
+            };
+            continue;
+        }
+        match sec {
+            Sec::Info => {
+                if let Some((k, v)) = l.split_once(':') {
+                    let (k, v) = (k.trim(), v.trim());
+                    if k.eq_ignore_ascii_case("PlayResX") {
+                        if let Ok(n) = v.parse::<f32>()
+                            && n > 0.0
+                        {
+                            play_res_x = Some(n);
+                        }
+                    } else if k.eq_ignore_ascii_case("PlayResY") {
+                        if let Ok(n) = v.parse::<f32>()
+                            && n > 0.0
+                        {
+                            play_res_y = Some(n);
+                        }
+                    }
+                }
+            }
+            Sec::StylesV4Plus | Sec::StylesV4 => {
+                let Some((k, v)) = l.split_once(':') else { continue };
+                if k.trim().eq_ignore_ascii_case("Format") {
+                    style_cols = v.split(',').map(|c| c.trim().to_ascii_lowercase()).collect();
+                } else if k.trim().eq_ignore_ascii_case("Style") {
+                    let cols: Vec<&str> = if style_cols.is_empty() {
+                        vec!["name", "fontname", "fontsize", "primarycolour", "secondarycolour", "outlinecolour", "backcolour", "bold", "italic", "underline", "strikeout", "scalex", "scaley", "spacing", "angle", "borderstyle", "outline", "shadow", "alignment", "marginl", "marginr", "marginv", "encoding"]
+                    } else {
+                        style_cols.iter().map(String::as_str).collect()
+                    };
+                    let vals: Vec<&str> = v.splitn(cols.len(), ',').map(str::trim).collect();
+                    let mut st = AssStyle::default();
+                    let mut name = String::new();
+                    for (col, val) in cols.iter().zip(&vals) {
+                        match *col {
+                            "name" => name = (*val).to_string(),
+                            "fontname" if !val.is_empty() => st.font = (*val).to_string(),
+                            "fontsize" => {
+                                if let Ok(n) = val.parse::<f32>()
+                                    && n > 0.0
+                                {
+                                    st.fontsize = n;
+                                }
+                            }
+                            "primarycolour" => {
+                                if let Some((rgb, op)) = ass_color(val) {
+                                    st.primary_color = rgb;
+                                    st.primary_opacity = op;
+                                }
+                            }
+                            "outlinecolour" | "tertiarycolour" => {
+                                if let Some((rgb, _)) = ass_color(val) {
+                                    st.outline_color = rgb;
+                                }
+                            }
+                            "backcolour" => {
+                                if let Some((rgb, op)) = ass_color(val) {
+                                    st.back_color = rgb;
+                                    st.back_opacity = op;
+                                }
+                            }
+                            "bold" => st.bold = ass_bool(val),
+                            "italic" => st.italic = ass_bool(val),
+                            "spacing" => {
+                                if let Ok(n) = val.parse::<f32>() {
+                                    st.spacing = n;
+                                }
+                            }
+                            "borderstyle" => {
+                                if let Ok(n) = val.parse::<u8>() {
+                                    st.border_style = n;
+                                }
+                            }
+                            "outline" => {
+                                if let Ok(n) = val.parse::<f32>() {
+                                    st.outline = n.max(0.0);
+                                }
+                            }
+                            "shadow" => {
+                                if let Ok(n) = val.parse::<f32>() {
+                                    st.shadow = n.max(0.0);
+                                }
+                            }
+                            "alignment" => {
+                                if let Ok(n) = val.parse::<i32>() {
+                                    st.alignment = if sec == Sec::StylesV4 { ssa_to_ass_align(n) } else { n.clamp(1, 9) as u8 };
+                                }
+                            }
+                            "marginl" => {
+                                if let Ok(n) = val.parse::<f32>() {
+                                    st.margin_l = n.max(0.0);
+                                }
+                            }
+                            "marginr" => {
+                                if let Ok(n) = val.parse::<f32>() {
+                                    st.margin_r = n.max(0.0);
+                                }
+                            }
+                            "marginv" => {
+                                if let Ok(n) = val.parse::<f32>() {
+                                    st.margin_v = n.max(0.0);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !name.is_empty() {
+                        styles.insert(name.to_lowercase(), st);
+                    }
+                }
+            }
+            Sec::Events | Sec::None => {
+                let Some((k, v)) = l.split_once(':') else { continue };
+                let k = k.trim();
+                if k.eq_ignore_ascii_case("Format") && sec == Sec::Events {
+                    event_cols = v.split(',').map(|c| c.trim().to_ascii_lowercase()).collect();
+                } else if k.eq_ignore_ascii_case("Dialogue") {
+                    let cols: Vec<&str> = if event_cols.is_empty() {
+                        vec!["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
+                    } else {
+                        event_cols.iter().map(String::as_str).collect()
+                    };
+                    let vals: Vec<&str> = v.splitn(cols.len(), ',').collect();
+                    let get = |name: &str| cols.iter().position(|c| *c == name).and_then(|i| vals.get(i)).copied().unwrap_or("");
+                    let Some(start) = ass_time(get("start")) else { continue };
+                    let Some(end) = ass_time(get("end")) else { continue };
+                    if end <= start {
+                        continue;
+                    }
+                    let layer = get("layer").trim().parse::<i32>().unwrap_or(0);
+                    let style_name = get("style").trim().trim_start_matches('*').to_lowercase();
+                    let ml = get("marginl").trim().parse::<f32>().unwrap_or(0.0);
+                    let mr = get("marginr").trim().parse::<f32>().unwrap_or(0.0);
+                    let mv = get("marginv").trim().parse::<f32>().unwrap_or(0.0);
+                    let text = get("text").to_string();
+                    raw_events.push((line_idx, layer, start, end, style_name, ml, mr, mv, text));
+                }
+            }
+        }
+    }
+
+    // Resolusi acuan ASS bawaan 384x288 bila tidak ditulis di [Script Info].
+    let (res_x, res_y) = match (play_res_x, play_res_y) {
+        (Some(x), Some(y)) => (x, y),
+        (Some(x), None) => (x, x * 3.0 / 4.0),
+        (None, Some(y)) => (y * 4.0 / 3.0, y),
+        (None, None) => (384.0, 288.0),
+    };
+    let (cw, ch) = (canvas.0.max(1) as f32, canvas.1.max(1) as f32);
+    let short = cw.min(ch);
+    let default_style = styles.get("default").cloned().unwrap_or_default();
+
+    let mut unsupported: BTreeSet<&'static str> = BTreeSet::new();
+    let mut fonts: Vec<String> = vec![];
+    let mut cues: Vec<(usize, AssCue)> = vec![];
+
+    for (orig_idx, layer, start, end, style_name, d_ml, d_mr, d_mv, raw_text) in raw_events {
+        let base = styles.get(&style_name).unwrap_or(&default_style);
+        let (text, st, inline) = parse_ass_text(&raw_text, base, &styles, &mut unsupported);
+        if text.is_empty() {
+            continue;
+        }
+        if !st.font.is_empty() && !fonts.iter().any(|f| f.eq_ignore_ascii_case(&st.font)) {
+            fonts.push(st.font.clone());
+        }
+        // Ukuran teks di text.rs dihitung sebagai `size * min(cw, ch)`, sedangkan di ASS relatif terhadap PlayResY.
+        let size = ((st.fontsize / res_y) * (ch / short)).clamp(0.01, 0.5);
+        let outline = if st.border_style == 3 { 0.0 } else { (st.outline / st.fontsize.max(1.0)).clamp(0.0, 0.5) };
+        let align = match st.alignment {
+            1 | 4 | 7 => 0,
+            3 | 6 | 9 => 2,
+            _ => 1,
+        };
+        let ml = if d_ml > 0.0 { d_ml } else { st.margin_l } / res_x;
+        let mr = if d_mr > 0.0 { d_mr } else { st.margin_r } / res_x;
+        let mv = if d_mv > 0.0 { d_mv } else { st.margin_v } / res_y;
+        let (x, y) = if let Some((px, py)) = inline.pos {
+            ((px / res_x - 0.5).clamp(-1.0, 1.0), (py / res_y - 0.5).clamp(-1.0, 1.0))
+        } else {
+            let x = match align {
+                0 => (-0.35 + ml).clamp(-0.46, 0.46),
+                2 => (0.35 - mr).clamp(-0.46, 0.46),
+                _ => ((ml - mr) * 0.5).clamp(-0.46, 0.46),
+            };
+            let y = match st.alignment {
+                7..=9 => (-0.5 + mv.max(0.06) + size * 0.5).clamp(-0.46, 0.46),
+                4..=6 => 0.0,
+                _ => (0.5 - mv.max(0.06) - size * 0.5).clamp(-0.46, 0.46),
+            };
+            (x, y)
+        };
+        let style = TextStyle {
+            text,
+            font: st.font,
+            size,
+            bold: st.bold,
+            italic: st.italic,
+            color: st.primary_color,
+            outline,
+            outline_color: st.outline_color,
+            shadow: st.border_style != 3 && st.shadow > 0.0,
+            background: st.border_style == 3,
+            background_color: st.back_color,
+            background_opacity: st.back_opacity.clamp(0.0, 1.0),
+            align,
+            subtitle: true,
+            spacing: (st.spacing / st.fontsize.max(1.0)).clamp(-0.5, 2.0),
+            ..Default::default()
+        };
+        cues.push((
+            orig_idx,
+            AssCue {
+                start: ticks(start),
+                end: ticks(end),
+                style,
+                x,
+                y,
+                opacity: st.primary_opacity.clamp(0.0, 1.0),
+                fade_in: ticks(inline.fade_in_ms / 1000.0),
+                fade_out: ticks(inline.fade_out_ms / 1000.0),
+                layer,
+            },
+        ));
+    }
+
+    if cues.is_empty() {
+        bail!("Tidak ada baris dialog di file ASS/SSA ini");
+    }
+    cues.sort_by_key(|(orig_idx, c)| (c.start, c.layer, *orig_idx));
+    Ok(AssImport {
+        cues: cues.into_iter().map(|(_, c)| c).collect(),
+        fonts,
+        unsupported: unsupported.into_iter().map(String::from).collect(),
+    })
 }
 
 /// Semua subtitle proyek menurut waktu.
