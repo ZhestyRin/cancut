@@ -1,6 +1,6 @@
 # Cara memakai Agent AI
 
-Agent AI mengedit video lewat perintah tertulis. Fitur ini tidak wajib, dan CanCut tidak menjual atau membagikan akses AI: Anda memakai langganan, API key, atau server milik sendiri. Tanda **(0.5.4 beta)** berarti belum ada di versi resmi 0.5.3.
+Agent AI mengedit video lewat perintah tertulis. Fitur ini tidak wajib, dan CanCut tidak menjual atau membagikan akses AI: Anda memakai langganan, API key, atau server milik sendiri. Tanda **(0.5.4)** berarti ada mulai versi 0.5.4.
 
 ## 1. Hubungkan AI
 
@@ -16,19 +16,19 @@ Buka tab **Agent AI** (di HP: **Asisten AI**), lalu pilih penyedianya.
 
 ## 2. Pilih cara kerja
 
-- **Perintah langsung (0.5.4 beta):** untuk mengubah timeline yang sudah ada. Tulis satu permintaan, tekan **Kerjakan**, dan hasilnya langsung terlihat. Anda bisa melanjutkan dengan permintaan berikutnya.
+- **Perintah langsung (0.5.4):** untuk mengubah timeline yang sudah ada. Tulis satu permintaan, tekan **Kerjakan**, dan hasilnya langsung terlihat. Anda bisa melanjutkan dengan permintaan berikutnya.
 - **Video utuh:** untuk membuat video dari bahan yang sudah diimpor. Tulis idenya, tekan **Buat naskah dan rencana**, periksa atau sunting rencananya, lalu tekan **Setujui dan kerjakan**. Sebelum disetujui, timeline tidak berubah.
 
 Contoh perintah langsung: "Perkecil teks kedua", "Hapus jeda di detik 10", "Kenapa videonya tidak ada suara?"
 Contoh ide video utuh: "Video 30 detik tentang liburan di pantai, tempo santai, judul di awal, musik pelan"
 
-**Periksa proyek (0.5.4 beta)** mencari media hilang, suara mati, klip tertutup, celah, dan teks yang keluar layar. Pemeriksaan ini tidak memakai AI.
+**Periksa proyek (0.5.4)** mencari media hilang, suara mati, klip tertutup, celah, dan teks yang keluar layar. Pemeriksaan ini tidak memakai AI.
 
 ## 3. Jeda, hentikan, dan urungkan
 
-- **Jeda (0.5.4 beta)** menahan agent sebelum langkah berikutnya sampai Anda menekan **Lanjutkan**.
+- **Jeda (0.5.4)** menahan agent sebelum langkah berikutnya sampai Anda menekan **Lanjutkan**.
 - **Hentikan** mengakhiri pekerjaan. Hasil sejauh itu tetap ada di timeline.
-- **Urungkan permintaan terakhir (0.5.4 beta)** atau **Urungkan semua hasil agent** mengembalikan timeline. Perubahan Anda sendiri sesudahnya bisa ikut diurungkan; tombol urungkan biasa mundur satu langkah saja.
+- **Urungkan permintaan terakhir (0.5.4)** atau **Urungkan semua hasil agent** mengembalikan timeline. Perubahan Anda sendiri sesudahnya bisa ikut diurungkan; tombol urungkan biasa mundur satu langkah saja.
 
 ## 4. Data yang dikirim
 
@@ -39,7 +39,7 @@ Contoh ide video utuh: "Video 30 detik tentang liburan di pantai, tempo santai, 
 ## 5. Masalah umum
 
 - **"Belum terpasang" atau "belum login":** pasang atau buka Claude Code atau Codex, login, lalu pilih lagi di CanCut.
-- **"Muat daftar" gagal pada Gemini (versi 0.5.3 sampai 0.5.4 beta 3):** ketik nama modelnya sendiri di kolom **Model**, atau pakai 0.5.4 beta 4 ke atas yang sudah memperbaikinya.
+- **"Muat daftar" gagal pada Gemini (versi 0.5.3 dan versi uji 0.5.4):** sudah diperbaiki di 0.5.4. Di versi lama, ketik nama modelnya sendiri di kolom **Model**.
 - **"Tidak bisa terhubung":** periksa internet. Untuk server lokal, pastikan servernya menyala dan alamatnya benar.
 - **API key ditolak pada server lokal:** kunci hanya dikirim lewat `https://`, kecuali servernya ada di perangkat yang sama.
 - **Tombol tidak bisa ditekan:** pastikan AI sudah terhubung, model terisi, dan permintaan sudah ditulis. Video utuh juga membutuhkan media yang sudah diimpor.
