@@ -59,6 +59,57 @@ fn aplikasi_terbuka_di_gpu_lama() {
     assert_eq!(*batas.lock().unwrap(), 4096);
 }
 
+/// Galat GPU sungguhan masuk ke log, tetapi nama yang diberikan program tidak.
+#[test]
+fn galat_gpu_masuk_log_tanpa_nama_file() {
+    let d = dir("gpu-log");
+    let _ = std::fs::remove_dir_all(d.join("log"));
+    cancut::catatan::pasang(&d);
+    let s = old_gpu();
+    let a = pollster::block_on(wgpu::Instance::new(s.instance_descriptor).request_adapter(&Default::default())).unwrap();
+    let (gpu, _q) = pollster::block_on(a.request_device(&(s.device_descriptor)(&a))).unwrap();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        gpu.create_texture(&wgpu::TextureDescriptor {
+            label: Some("liburan ibu's.mp4"),
+            size: wgpu::Extent3d { width: 9000, height: 16, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+    }));
+    assert!(r.is_err(), "tekstur 9000 seharusnya ditolak");
+    let log = std::fs::read_to_string(cancut::catatan::berkas(&d)).unwrap();
+    println!("  {}", log.trim());
+    assert!(log.contains("9000") && log.contains("4096") && !log.contains("liburan") && !log.contains("mp4"), "{log}");
+}
+
+/// Di OpenGL penyusunan pustaka efek menahan layar, jadi keterangannya harus sempat tampil lebih dulu.
+#[test]
+fn efek_di_opengl_memberi_tahu_sebelum_menahan_layar() {
+    let l = lib("gpu-lama");
+    let mut e = editor();
+    let m = import(&mut e, &face_png());
+    let c = add(&mut e, m, 0.0, 0.0, 2.0);
+    wait(&l, e.project());
+    let mut p = Project::clone(e.project());
+    p.clip_mut(c).unwrap().fx = vec![Fx { kind: FxKind::VBlur, amount: 0.7, speed: 1.0 }];
+    let s = old_gpu();
+    let a = pollster::block_on(wgpu::Instance::new(s.instance_descriptor).request_adapter(&Default::default())).unwrap();
+    let (d, q) = pollster::block_on(a.request_device(&(s.device_descriptor)(&a))).unwrap();
+    let mut r = Renderer::with(&p, &l, 320, 180, Compositor::new(d, q));
+    assert!(r.comp.ready());
+    let t = std::time::Instant::now();
+    r.still(ticks(1.0)).unwrap();
+    assert!(!r.comp.ready(), "pustaka efek belum boleh disusun di gambar pertama");
+    println!("  gambar pertama {} ms", t.elapsed().as_millis());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    r.still(ticks(1.0)).unwrap();
+    assert!(r.comp.ready());
+}
+
 /// Efek lanjutan memakai pustaka shader yang besar; hasilnya harus sama dengan GPU biasa.
 #[test]
 fn gambar_dan_efek_sama_di_gpu_lama() {
@@ -76,11 +127,10 @@ fn gambar_dan_efek_sama_di_gpu_lama() {
     assert_eq!(d.limits().max_texture_dimension_2d, 4096);
     let (mut lama, mut biasa) = (Compositor::new(d, q), Compositor::headless().unwrap());
     // Efek berat baru disiapkan saat dipakai, jadi tidak ada yang sedang ditunggu.
-    lama.preload();
     assert!(lama.ready(), "panel efek akan terus bertuliskan sedang menyiapkan");
     for fx in [None, Some(FxKind::Blur), Some(FxKind::Mirror)] {
         p.clip_mut(c).unwrap().fx = fx.map(|kind| Fx { kind, amount: 0.7, speed: 1.0 }).into_iter().collect();
-        lama.warm().wait();
+        lama.warm(cancut::susun::Perlu::LENGKAP).wait();
         let gambar = |comp| {
             let mut r = Renderer::with(&p, &l, 640, 360, comp);
             (r.still(ticks(1.0)).unwrap(), r.comp)

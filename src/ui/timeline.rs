@@ -15,8 +15,8 @@ const RULER: f32 = 26.0;
 
 pub struct Timeline {
     /// Piksel per detik.
-    zoom: f32,
-    scroll: f64,
+    pub(super) zoom: f32,
+    pub(super) scroll: f64,
     /// Bilah geser sedang ditarik: letak pegangan di bawah kursor, dan geseran terjauh dalam detik.
     grab: Option<(f32, f64)>,
     drag: Option<Drag>,
@@ -97,7 +97,9 @@ impl App {
             (e.undo_label().map(String::from), e.redo_label().map(String::from))
         };
         let btn = |ui: &mut egui::Ui, on: bool, icon: &str, name: &str, tip: &str| super::theme::icon_btn(ui, on, icon, name, tip);
-        ui.spacing_mut().item_spacing.x = 3.0;
+        // Di jendela sempit jaraknya dirapatkan dan slider perbesaran disembunyikan supaya tidak bertumpuk.
+        let sempit = !self.small && ui.available_width() < 1160.0;
+        ui.spacing_mut().item_spacing.x = if sempit { 1.0 } else { 3.0 };
         if btn(ui, u.is_some(), ic::ARROW_U_UP_LEFT, "Urungkan", &format!("{}, Ctrl+Z", u.as_deref().unwrap_or("tidak ada"))) {
             self.undo();
         }
@@ -126,6 +128,7 @@ impl App {
         if btn(ui, any, ic::BOOKMARK_SIMPLE, "Penanda", "M") {
             self.toggle_marker();
         }
+        self.tombol_kunci(ui, None);
         let one = self.selection.first().and_then(|id| self.p.find(*id)).filter(|(t, _)| !t.locked).map(|(t, c)| (t.kind, c.clone()));
         let kind = one.as_ref().and_then(|(_, c)| c.media_id()).and_then(|m| self.p.media(m)).map(|m| m.kind);
         let seen = one.as_ref().is_some_and(|(t, _)| *t != TrackKind::Audio);
@@ -163,7 +166,7 @@ impl App {
             if btn(ui, true, ic::MAGNIFYING_GLASS_PLUS, "Perbesar", "Ctrl + roda mouse") {
                 self.tl.zoom = (self.tl.zoom * 1.4).min(800.0);
             }
-            if !self.small {
+            if !self.small && !sempit {
                 ui.spacing_mut().slider_width = 110.0;
                 let r = ui.add(egui::Slider::new(&mut self.tl.zoom, 2.0..=800.0).logarithmic(true).show_value(false));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Perbesar timeline"));
@@ -239,7 +242,7 @@ impl App {
     fn slide(&mut self, ui: &mut egui::Ui, r: Rect, c: Palette) {
         let view = (r.width() / self.tl.zoom) as f64;
         // Sedikit ruang kosong sesudah klip terakhir, tempat menjatuhkan klip baru.
-        let past = (secs(self.p.duration()) + (40.0 / self.tl.zoom) as f64 - view).max(self.tl.scroll);
+        let past = (secs(self.tayang.duration()) + (40.0 / self.tl.zoom) as f64 - view).max(self.tl.scroll);
         if past <= 0.0 || r.width() < 60.0 {
             self.tl.grab = None;
             return;
@@ -283,7 +286,7 @@ impl App {
         let lane = Rect::from_min_max(pos2(full.left() + if hp { 0.0 } else { head }, full.top()), full.max);
         if self.tl.fit && lane.width() > 50.0 {
             self.tl.fit = false;
-            let d = secs(self.p.duration());
+            let d = secs(self.tayang.duration());
             self.tl.zoom = if d > 0.0 { ((if hp { lane.width() * 0.4 } else { lane.width() - 60.0 }) as f64 / d).clamp(if hp { 12.0 } else { 2.0 }, if hp { 60.0 } else { 200.0 }) as f32 } else { 60.0 };
             self.tl.scroll = 0.0;
         }
@@ -327,6 +330,8 @@ impl App {
         let (zoom, scroll) = (self.tl.zoom, self.tl.scroll);
         let x_of = move |t: Ticks| lane.left() + ((secs(t) - scroll) * zoom as f64) as f32;
         let t_of = move |x: f32| ticks(scroll + ((x - lane.left()) / zoom) as f64);
+
+        super::kursor::catat(ui.ctx(), "jalur", lane.with_min_y(lane.top() + RULER));
 
         // Penggaris
         let ruler = Rect::from_min_size(lane.min, vec2(lane.width(), RULER));
@@ -375,7 +380,7 @@ impl App {
             let two = |t: Ticks| format!("{:02}:{:02}", t / TPS / 60, t / TPS % 60);
             let f = FontId::proportional(12.0);
             let a = paint.layout_no_wrap(two(self.playhead), f.clone(), c.text);
-            let b = paint.layout_no_wrap(format!(" / {}", two(self.p.duration())), f, c.dim);
+            let b = paint.layout_no_wrap(format!(" / {}", two(self.tayang.duration())), f, c.dim);
             let r = Rect::from_min_size(full.min, vec2(a.size().x + b.size().x + 22.0, RULER));
             paint.rect_filled(r, 0, c.panel);
             let at = pos2(r.left() + 12.0, r.center().y - a.size().y / 2.0);
@@ -414,6 +419,7 @@ impl App {
                 let (row, bg) = ui.allocate_exact_size(vec2(body.width(), height(t.kind)), Sense::click());
                 let lr = Rect::from_min_max(pos2(lane.left(), row.top()), row.max);
                 lanes.push((t.id, t.kind, lr));
+                super::kursor::letak(ui, &format!("track-{}", t.id), lr);
                 ui.painter().rect_filled(if hp { lr.with_min_x(x_of(0).max(lr.left())) } else { lr }, 0, c.bg);
                 if bg.clicked()
                     && let Some(q) = bg.interact_pointer_pos()
@@ -435,7 +441,16 @@ impl App {
                     }
                     self.clip(ui, &p, t, cl, r, lr, c, &mut cmds);
                 }
-                if hp && Some(t.id) == p.tracks.iter().find(|t| t.kind == TrackKind::Video).map(|t| t.id) {
+                let utama = Some(t.id) == p.tracks.iter().find(|t| t.kind == TrackKind::Video).map(|t| t.id);
+                // Outro hanya ditunjukkan, bukan klip yang bisa diubah.
+                if utama && self.tayang.duration() > p.duration() {
+                    let r = Rect::from_min_max(pos2(x_of(p.duration()) + 1.0, row.top() + 1.0), pos2(x_of(self.tayang.duration()), row.bottom() - 1.0));
+                    let q = ui.painter().with_clip_rect(r.intersect(lr));
+                    q.rect_filled(r, 4, c.raised);
+                    q.rect_stroke(r, 4, Stroke::new(1.0, c.line), StrokeKind::Inside);
+                    q.text(r.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, "Outro CanCut", FontId::proportional(11.5), c.dim);
+                }
+                if hp && utama {
                     if t.clips.is_empty() && prompt(ui, row, x_of(0), ic::PLUS, "Tambahkan video atau foto", c) {
                         add = Some(Lack::Media);
                     }
@@ -693,6 +708,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn clip(&mut self, ui: &mut egui::Ui, p: &Project, t: &Track, cl: &Clip, r: Rect, lane: Rect, c: Palette, cmds: &mut Vec<Command>) {
         let vis = r.intersect(lane);
+        super::kursor::letak(ui, &format!("klip-{}", cl.id), vis);
         let paint = ui.painter().with_clip_rect(vis.intersect(ui.clip_rect()));
         let media = cl.media_id().and_then(|m| p.media(m));
         let name = clip_name(p, cl);
@@ -876,12 +892,8 @@ impl App {
             i += 1.0;
             let t = cl.source_time(cl.start + ticks((((x - r.left()) + w * 0.5) / self.tl.zoom) as f64));
             let tex = match (&a.proxy, &*a.image.read().unwrap()) {
-                (Some(reel), _) if !reel.is_empty() => {
-                    // Dibulatkan ke seperempat detik supaya cache tetap kecil.
-                    let q = (reel.fps / 4.0).max(1.0) as usize;
-                    let k = (reel.index(t) / q * q).min(reel.len() - 1);
-                    self.thumb(ui, reel.id, k, || reel.decode(k).ok())
-                }
+                // Bagian yang proxynya belum jadi tetap memakai gambar sampulnya.
+                (Some(reel), _) if let Some(k) = reel.wakil(t) => self.thumb(ui, reel.id, k, || reel.decode(k).ok()),
                 (_, Some(f)) => self.thumb(ui, f.id, 0, || Some(crate::media::Frame::new(f.w, f.h, f.data.clone()))),
                 _ => None,
             };

@@ -1,8 +1,10 @@
 //! Dialog ekspor dan pengaturan.
 use super::App;
 use super::theme::{bold, modal, pal};
+use crate::commands::Command;
 use crate::export::{Codec, Engine, Progress, SIZES, Settings, canvas, engines, estimate_bytes, free_bytes, human, recommended_kbps, run, run_audio};
 use crate::model::*;
+use crate::outro::{Letak, Outro};
 use crate::ubah::Format;
 use eframe::egui::{self, RichText, vec2};
 use egui_phosphor::regular as ic;
@@ -117,7 +119,43 @@ fn produce(p: &Project, lib: &Arc<crate::media::Library>, s: Option<&Settings>, 
     Ok(())
 }
 
+/// Outro logo: satu centang, dan pilihannya baru muncul setelah dinyalakan.
+pub(crate) fn pilih_outro(ui: &mut egui::Ui, o: &mut Option<Outro>) {
+    let mut on = o.is_some();
+    if ui.checkbox(&mut on, "Tambahkan outro logo CanCut").on_hover_text("Layar logo pendek setelah video selesai. Video Anda sendiri tidak ditimpa apa pun.").changed() {
+        *o = on.then(Outro::default);
+    }
+    let Some(o) = o else { return };
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Lama");
+        let (mut d, (a, b)) = (secs(o.lama) as f32, Outro::DETIK);
+        ui.spacing_mut().slider_width = 90.0;
+        if ui.add(egui::Slider::new(&mut d, a..=b).step_by(0.5).suffix(" dtk").max_decimals(1)).changed() {
+            o.lama = crate::model::ticks(d as f64);
+        }
+        ui.label("Animasi");
+        egui::ComboBox::from_id_salt("outro-gerak").width(110.0).selected_text(o.gerak.label()).show_ui(ui, |ui| {
+            for g in Outro::GERAK {
+                ui.selectable_value(&mut o.gerak, g, g.label());
+            }
+        });
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Letak logo");
+        for (l, nama) in Letak::ALL {
+            ui.selectable_value(&mut o.letak, l, nama);
+        }
+    });
+}
+
 impl App {
+    pub(crate) fn atur_outro(&mut self, o: Option<Outro>) {
+        if o != self.p.outro {
+            // Menarik penggeser dihitung satu langkah urungkan; menyalakan dan mematikan langkah sendiri.
+            let key = (o.is_some() && self.p.outro.is_some()).then(|| "outro".to_string());
+            self.run_merged(Command::SetOutro { outro: o }, key);
+        }
+    }
     pub(crate) fn open_export(&mut self) {
         if self.p.duration() == 0 {
             self.fail("Timeline masih kosong. Tambahkan klip dulu.");
@@ -148,6 +186,7 @@ impl App {
         let (mut close, mut still) = (false, false);
         let mut share = None;
         let count = crate::takarir::count(&self.p);
+        let mut outro = self.p.outro;
         modal(ctx, "ekspor").show(ctx, |ui| {
             super::theme::fit(ui, 480.0);
             ui.heading("Ekspor");
@@ -174,6 +213,8 @@ impl App {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
                     return;
                 };
+                // Diingat supaya "Periksa proyek" dan agent bisa menjelaskannya. Dibatalkan sendiri bukan masalah.
+                self.agent_ui.galat_ekspor = o.error.clone().filter(|_| !r.progress.cancel.load(Relaxed));
                 for f in &o.done {
                     ui.label(bold(format!("{} {} siap", ic::CHECK_CIRCLE, if f.video { "Video" } else { "File" })).color(c.ok).size(16.0));
                     ui.label(&f.path);
@@ -289,6 +330,7 @@ impl App {
                         });
                         ui.end_row();
                     });
+                    pilih_outro(ui, &mut outro);
                 }
                 ui.separator();
                 let mut on = x.sound.is_some();
@@ -341,10 +383,10 @@ impl App {
             }
             let mut low = false;
             if x.video {
-                let need = estimate_bytes(&x.settings(), secs(self.p.duration()));
+                let need = estimate_bytes(&x.settings(), secs(self.tayang.duration()));
                 let free = free_bytes(&x.path);
                 low = free.is_some_and(|f| f < need * if crate::sistem::PONSEL { 215 } else { 115 } / 100 + 50_000_000);
-                ui.label(RichText::new(format!("Perkiraan ukuran {} · ruang kosong {} · tanpa watermark", human(need), free.map_or("tidak diketahui".into(), human))).color(if low { c.danger } else { c.dim }).small());
+                ui.label(RichText::new(format!("Perkiraan ukuran {} · ruang kosong {} · {}", human(need), free.map_or("tidak diketahui".into(), human), if outro.is_some() { "dengan outro CanCut" } else { "tanpa watermark" })).color(if low { c.danger } else { c.dim }).small());
             }
             let any = x.video || x.sound.is_some() || x.captions.is_some();
             ui.horizontal(|ui| {
@@ -370,6 +412,7 @@ impl App {
                 still = ui.button(format!("{} Gambar", ic::IMAGE)).on_hover_text("Simpan gambar di garis putar, format PNG").clicked();
             });
         });
+        self.atur_outro(outro);
         if let Some((i, path)) = share {
             self.share_to(ctx, i, &path);
         }
@@ -430,6 +473,7 @@ impl App {
                     }
                 }
             });
+            self.pilih_aksen(ui);
             if ui.checkbox(&mut self.settings.moving_cards, "Contoh efek dan filter bergerak").on_hover_text("Matikan untuk menghemat baterai").changed() {
                 self.save_settings();
             }
@@ -437,6 +481,14 @@ impl App {
             let idle = self.lib.jobs.lock().unwrap().iter().all(|j| j.finished.load(Relaxed)) && !self.export.running();
             if ui.add_enabled(idle, egui::Checkbox::new(&mut proxy, "Mode proxy")).on_disabled_hover_text("Tunggu pekerjaan di latar selesai").on_hover_text("Salinan ringan dipakai saat mengedit supaya video 4K tetap lancar. Ekspor selalu memakai file asli.").changed() {
                 self.set_proxy(proxy);
+            }
+            if let Some(f) = crate::susun::mati() {
+                ui.separator();
+                ui.label(bold("Fitur yang dimatikan"));
+                ui.label(format!("CanCut pernah tertutup saat kartu grafis menyiapkan {f}, jadi fitur itu dimatikan."));
+                if ui.button("Nyalakan lagi").on_hover_text("CanCut bisa tertutup lagi. Proyek Anda tetap disimpan otomatis.").clicked() {
+                    crate::susun::nyalakan();
+                }
             }
             ui.separator();
             ui.label(bold("Subtitle otomatis"));
@@ -496,7 +548,15 @@ impl App {
                     self.show_licenses = true;
                 }
                 let log = crate::catatan::berkas(&self.data);
-                if !crate::sistem::PONSEL && log.exists() && ui.button("Lihat log crash").on_hover_text("Hanya ada di komputer ini, tidak pernah dikirim").clicked() {
+                if crate::sistem::PONSEL {
+                    if log.exists()
+                        && ui.button("Salin log crash").clicked()
+                        && let Ok(t) = std::fs::read_to_string(&log)
+                    {
+                        ui.ctx().copy_text(t);
+                        self.say("Log crash disalin");
+                    }
+                } else if log.exists() && ui.button("Lihat log crash").on_hover_text("Hanya ada di komputer ini, tidak pernah dikirim").clicked() {
                     crate::sistem::reveal(&log.to_string_lossy());
                 }
             });

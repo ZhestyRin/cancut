@@ -29,7 +29,7 @@ English • [Bahasa Indonesia](README.id.md)
 
 Tell the AI agent what you want and watch it edit. In this real project it arranged 58 photos into a 3-minute video, then added 116 keyframes, 11 transitions and 63 text clips.
 
-<sub>The visible cursor is in the [0.5.4 beta](https://github.com/thumanggors/cancut/releases/tag/v0.5.4-beta3). The recording is sped up, and the photos and names are blurred for privacy.</sub>
+<sub>The visible cursor is in [0.5.4 and later](https://github.com/thumanggors/cancut/releases/latest). The recording is sped up, and the photos and names are blurred for privacy.</sub>
 
 <img src="docs/gambar/demo-filter.gif" width="100%" alt="Switching filters in CanCut while the video plays">
 
@@ -69,25 +69,25 @@ Swap filters while the video plays. The preview and the export are drawn by the 
 | Platform | File | Needs |
 |---|---|---|
 | 🪟 Windows | [`.exe` installer](https://github.com/thumanggors/cancut/releases/latest) | 64-bit Windows |
-| 🤖 Android | [`.apk`](https://github.com/thumanggors/cancut/releases/latest) | Android 10 or newer, arm64 |
+| 🤖 Android | [`.apk`](https://github.com/thumanggors/cancut/releases/latest) | Android 10 or newer, 64-bit (arm64). 32-bit phones aren't supported yet |
 
 1. Install it and open CanCut.
 2. Press **Buat proyek** (on phones: **Video baru**) and add a video.
 3. Cut it on the timeline, then press **Ekspor**.
 
-**Won't open?** [File a report](https://github.com/thumanggors/cancut/issues) with your device model and Windows or Android version, or ask on [Discord](https://discord.gg/YfVKhVfu3c).
+**Won't open?** Open it once more: CanCut then tries another graphics mode. If it still closes, [file a report](https://github.com/thumanggors/cancut/issues) with your device model and Windows or Android version, or ask on [Discord](https://discord.gg/YfVKhVfu3c).
 
 ## 📋 Features
 
 | | |
 |---|---|
-| ✂️ **Editing** | Multi-track timeline, speed curves, keyframes, object tracking, text-based editing |
-| 🎨 **Look** | 120 effects, 118 filters, 106 transitions, color wheels, HSL, curves, `.cube` LUTs |
-| 💬 **Subtitles** | Speech to text on your device, 52 styles, SRT import and export |
+| ✂️ **Editing** | Multi-track timeline, speed curves, keyframes with custom easing curves, object tracking, text-based editing, your own accent color |
+| 🎨 **Look** | 120 effects, 118 filters, 106 transitions, color wheels, HSL, curves, `.cube` LUTs, plus an advanced mode with Lift, Gamma, Gain and Offset wheels, nodes, histogram, waveform, vectorscope and parade |
+| 💬 **Subtitles** | Speech to text on your device, 52 styles, SRT import and export, text subtitles from MKV files |
 | 🧍 **People** | Background removal without a green screen, face retouching, auto-reframing |
-| 🎵 **Sound** | 72 tracks, 71 sound effects, voice recording, text to speech |
-| 🤖 **AI agent** | Describe the video and let the AI you chose assemble a first cut |
-| 📤 **Export** | 480p to 8K, MP4 or MOV, H.264 or HEVC |
+| 🎵 **Sound** | 72 tracks, 71 sound effects, voice recording, text to speech with your device's voices or Gemini (your own API key) |
+| 🤖 **AI agent** | Describe the video and let the AI you chose assemble a first cut, or give it direct edits and watch it work on the timeline |
+| 📤 **Export** | 480p to 8K, MP4 or MOV, H.264 or HEVC. No watermark, and an optional CanCut end card that stays off unless you turn it on |
 
 **Not there yet:** official macOS, Linux and iOS builds (proposals for [macOS](https://github.com/thumanggors/cancut/pull/6) and [Linux](https://github.com/thumanggors/cancut/pull/23) are open), other interface languages, Google sign-in and cloud sync in the official release, team editing, and AI image or video generation.
 
@@ -111,7 +111,7 @@ Yes. The code is open source under GPL-3.0, and exports have no watermark.
 
 <br>
 
-No. Editing and export run on your device. The AI agent is optional and only sends what you allow, to the service you chose.
+No. Editing and export run on your device. The AI agent is optional and only sends what you allow, to the service you chose. If you pick a Gemini voice for text to speech, the text to be read is sent to Google.
 
 </details>
 

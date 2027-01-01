@@ -128,6 +128,20 @@ fn ratio(s: &str) -> f64 {
 /// Pesan FFmpeg untuk MP4/MOV yang indeksnya belum ada.
 const CUT: &str = "moov atom not found";
 
+/// Nama kodek gambar sebuah file, untuk ditampilkan. Kosong bila tidak terbaca.
+pub fn kodek(path: &Path) -> String {
+    let Ok(mut c) = tool("ffprobe") else { return String::new() };
+    let o = c.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0"]).arg(path).output();
+    let n = o.map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(',').to_lowercase()).unwrap_or_default();
+    match n.as_str() {
+        "h264" => "H.264".into(),
+        "hevc" => "H.265".into(),
+        "mjpeg" => "JPEG".into(),
+        "mpeg4" => "MPEG-4".into(),
+        "prores" => "ProRes".into(),
+        n => n.to_uppercase(),
+    }
+}
 pub fn probe(path: &Path) -> Result<Media> {
     let meta = std::fs::metadata(path).with_context(|| format!("File tidak bisa dibuka: {}", path.display()))?;
     if !meta.is_file() {
@@ -327,6 +341,13 @@ impl Reel {
     }
     pub fn index(&self, src: Ticks) -> usize {
         ((src.max(0) as f64 / TPS as f64) * self.fps + 1e-3).floor() as usize
+    }
+    /// Gambar yang mewakili saat `src` di deretan gambar kecil, dibulatkan ke seperempat detik supaya sedikit yang dibuat.
+    /// None = bagian itu belum jadi.
+    pub fn wakil(&self, src: Ticks) -> Option<usize> {
+        let q = (self.fps / 4.0).max(1.0) as usize;
+        let (k, n) = (self.index(src) / q * q, self.len());
+        if k < n { Some(k) } else if self.done.load(Acquire) { n.checked_sub(1) } else { None }
     }
     pub fn time(&self, i: usize) -> Ticks {
         ticks(i as f64 / self.fps)
@@ -935,5 +956,35 @@ impl crate::commands::Services for LibServices {
         let a = self.0.asset(m);
         let t = a.transcript.read().unwrap().clone().ok_or_else(|| anyhow!("Transkrip {} belum dibuat", m.name))?;
         Ok(t.to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Issue #15: selama proxy dibuat, ujungnya dulu dibuat ulang untuk setiap gambar baru, di thread layar.
+    #[test]
+    fn gambar_kecil_tidak_dibuat_ulang_selama_proxy_bertambah() {
+        let r = Reel::new(PathBuf::new(), 30.0);
+        // Film di timeline: 20 gambar kecil sepanjang 60 detik.
+        let film: Vec<Ticks> = (0..20).map(|i| ticks(i as f64 * 3.0 + 1.5)).collect();
+        let mut dibuat = std::collections::HashSet::new();
+        for i in 1..=1790u64 {
+            r.offsets.write().unwrap().push(i);
+            for t in &film {
+                if let Some(k) = r.wakil(*t) {
+                    assert!(k < r.len(), "gambar {k} belum ada");
+                    dibuat.insert(k);
+                }
+            }
+        }
+        println!("  {} gambar kecil dibuat untuk {} tempat", dibuat.len(), film.len());
+        assert_eq!(dibuat.len(), film.len());
+        // Proxy sering berakhir sedikit lebih awal dari videonya: setelah selesai, ujungnya memakai gambar terakhir.
+        let ujung = ticks(59.99);
+        assert_eq!(r.wakil(ujung), None);
+        r.done.store(true, Release);
+        assert_eq!(r.wakil(ujung), Some(1789));
+        assert_eq!(Reel::new(PathBuf::new(), 30.0).wakil(0), None);
     }
 }

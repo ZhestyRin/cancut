@@ -27,6 +27,7 @@ pub struct Preview {
     pub(crate) beat: Beat,
     /// Isi gambar pratinjau terakhir yang sudah lengkap, dan kapan digambar.
     last: Option<(Arc<Project>, Ticks, u32, u32, f64)>,
+    pub skop: super::skop::Skop,
 }
 /// Ketukan animasi kartu: semua kartu yang terlihat digambar ulang sekali tiap ketukan.
 #[derive(Default)]
@@ -65,10 +66,11 @@ enum Drag {
 
 impl Preview {
     pub fn new(rs: &egui_wgpu::RenderState) -> Preview {
-        let mut comp = Compositor::new(rs.device.clone(), rs.queue.clone());
-        comp.preload();
+        // Shader wgpu dan egui sudah jadi; berikutnya shader CanCut sendiri.
+        crate::susun::selesai_awal();
+        let comp = Compositor::new(rs.device.clone(), rs.queue.clone());
         super::pohon::trees();
-        Preview { comp, rs: rs.clone(), text: TextRenderer::new(), looks: Default::default(), rupa: Default::default(), target: None, boxes: vec![], drag: None, cards: HashMap::new(), beat: Default::default(), last: None }
+        Preview { comp, rs: rs.clone(), text: TextRenderer::new(), looks: Default::default(), rupa: Default::default(), target: None, boxes: vec![], drag: None, cards: HashMap::new(), beat: Default::default(), last: None, skop: Default::default() }
     }
     pub(crate) fn ready(&self) -> bool {
         self.comp.ready() && super::pohon::trees().is_some()
@@ -76,6 +78,14 @@ impl Preview {
     /// Gambar terakhir belum memuat efeknya karena pustaka efek masih disiapkan.
     pub(crate) fn preparing(&self) -> bool {
         self.comp.pending
+    }
+    /// Fitur di gambar terakhir yang dilewati karena sedang dimatikan.
+    pub(crate) fn dimatikan(&self) -> Option<String> {
+        (!self.comp.off.kosong()).then(|| self.comp.off.fitur())
+    }
+    /// Contoh di panel kiri hanya memakai shader yang sudah ada, supaya melihat-lihat efek tidak memicu crash driver.
+    pub(crate) fn hemat(&self) -> bool {
+        self.comp.rawan()
     }
     pub fn families(&mut self) -> Vec<String> {
         self.text.families()
@@ -98,16 +108,38 @@ impl Preview {
         }
         (b.at + step - now).max(0.004)
     }
+    /// Sediakan tekstur seukuran `s` untuk gambar kecil `key`.
+    fn siapkan(&mut self, key: &str, s: (u32, u32)) {
+        if self.cards.get(key).is_some_and(|c| (c.tex.width(), c.tex.height()) == s) {
+            return;
+        }
+        let tex = self.comp.target(s.0, s.1);
+        let view = tex.create_view(&Default::default());
+        let mut r = self.rs.renderer.write();
+        let id = match self.cards.get(key) {
+            Some(c) => {
+                r.update_egui_texture_from_wgpu_texture(&self.rs.device, &view, wgpu::FilterMode::Linear, c.id);
+                c.id
+            }
+            None => r.register_native_texture(&self.rs.device, &view, wgpu::FilterMode::Linear),
+        };
+        self.cards.insert(key.into(), Picture { tex, _view: view, id, shown: Shown { beat: 0, still: true, pending: true } });
+    }
+    /// Gambar kecil sebuah proyek mini memakai media sungguhan, lewat mesin yang sama dengan pratinjau dan ekspor.
+    /// Benar = gambarnya belum lengkap.
+    pub(crate) fn mini(&mut self, key: &str, p: &Project, at: Ticks, lib: &Arc<Library>, s: (u32, u32)) -> (egui::TextureId, bool) {
+        self.siapkan(key, s);
+        let mut waiting = false;
+        let items: Vec<Item> = evaluate(p, at, Some(lib)).into_iter().filter_map(|l| self.item(l, lib, s.0, s.1, false, &mut waiting)).collect();
+        let c = &self.cards[key];
+        self.comp.render_small(&items, p.background, &c.tex);
+        (c.id, waiting || self.comp.pending)
+    }
     /// Gambar proyek mini sebuah kartu.
     pub(crate) fn card(&mut self, key: &str, p: &Project, at: Ticks, [day, cut, dusk]: [&Arc<crate::media::Frame>; 3], still: bool) -> egui::TextureId {
         let started = std::time::Instant::now();
         const S: (u32, u32) = (240, 136);
-        if !self.cards.contains_key(key) {
-            let tex = self.comp.target(S.0, S.1);
-            let view = tex.create_view(&Default::default());
-            let id = self.rs.renderer.write().register_native_texture(&self.rs.device, &view, wgpu::FilterMode::Linear);
-            self.cards.insert(key.into(), Picture { tex, _view: view, id, shown: Shown { beat: 0, still, pending: true } });
-        }
+        self.siapkan(key, S);
         let mut items = vec![];
         for l in evaluate(p, at, None) {
             let tex = match &l.source {
@@ -121,7 +153,9 @@ impl Preview {
             items.push(Item { layer: l, tex, matte, lut, maps: None });
         }
         let c = self.cards.get_mut(key).unwrap();
+        (self.comp.hemat, self.comp.kartu) = (self.comp.rawan(), true);
         self.comp.render_small(&items, p.background, &c.tex);
+        (self.comp.hemat, self.comp.kartu) = (false, false);
         c.shown = Shown { beat: self.beat.n, still, pending: self.comp.pending };
         let t = started.elapsed().as_secs_f64();
         self.beat.cost += t;
@@ -164,6 +198,7 @@ impl Preview {
             items.push(it);
         }
         let t = self.target.as_ref().unwrap();
+        self.comp.off = crate::susun::Perlu::DASAR;
         self.comp.render(&items, p.background, &t.0);
         (t.2, waiting || self.comp.pending)
     }
@@ -212,14 +247,16 @@ impl Preview {
 
 impl App {
     pub(crate) fn preview_panel(&mut self, ui: &mut egui::Ui) {
+        super::kursor::catat(ui.ctx(), "pemutar", ui.max_rect());
         let c = pal(ui.ctx());
         let fill = if self.full { c.stage } else if self.small { c.bg } else { c.panel };
-        if !self.full && !self.small {
+        let warna = self.layar_warna();
+        if !self.full && !self.small && !warna {
             egui::Panel::top("judul-pemutar").exact_size(34.0).show_separator_line(false).frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 4))).show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.label(super::theme::bold("Pemutar").size(13.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.menu_button(ic::LIST, |ui| {
+                        let menu = ui.menu_button(ic::LIST, |ui| {
                             if ui.button("Simpan gambar ini…").clicked() {
                                 self.save_still();
                                 ui.close();
@@ -229,20 +266,26 @@ impl App {
                                 ui.close();
                             }
                         });
-                        let (r, _) = ui.allocate_exact_size(vec2(56.0, 11.0), Sense::hover());
+                        menu.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Menu pemutar"));
+                        // Di jendela sempit meternya mengecil, supaya tombol di sebelahnya tidak menimpa judul.
+                        let lebar = (ui.available_width() - 54.0 - 4.0 * ui.spacing().item_spacing.x).clamp(16.0, 56.0);
+                        let (r, meter) = ui.allocate_exact_size(vec2(lebar, 11.0), Sense::hover());
+                        meter.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Meter suara"));
                         for (i, v) in self.player.level().into_iter().enumerate() {
                             let y = r.top() + i as f32 * 6.0;
                             let k = ((20.0 * v.max(1e-4).log10() + 48.0) / 48.0).clamp(0.0, 1.0);
-                            ui.painter().rect_filled(Rect::from_min_size(pos2(r.left(), y), vec2(56.0, 4.0)), 2, c.raised);
-                            ui.painter().rect_filled(Rect::from_min_size(pos2(r.left(), y), vec2(56.0 * k, 4.0)), 2, if k > 0.97 { c.danger } else { c.ok });
+                            ui.painter().rect_filled(Rect::from_min_size(pos2(r.left(), y), vec2(lebar, 4.0)), 2, c.raised);
+                            ui.painter().rect_filled(Rect::from_min_size(pos2(r.left(), y), vec2(lebar * k, 4.0)), 2, if k > 0.97 { c.danger } else { c.ok });
                         }
-                        if !self.player.has_device {
-                            ui.label(RichText::new(ic::SPEAKER_SLASH).color(c.dim)).on_hover_text("Tidak ada perangkat suara");
+                        if !self.player.has_device() {
+                            ui.label(RichText::new(ic::SPEAKER_SLASH).color(c.danger)).on_hover_text(format!("Suara tidak bisa diputar: {}", self.player.galat().unwrap_or("dimatikan")));
                         }
+                        self.tombol_lanjutan(ui, ui.available_width() < 170.0);
                     });
                 });
             });
         }
+        if !warna || self.full {
         egui::Panel::bottom("kontrol").exact_size(44.0).show_separator_line(false).frame(egui::Frame::new().fill(fill).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 6))).show(ui, |ui| {
             if self.small && !self.full {
                 return self.phone_controls(ui);
@@ -252,10 +295,10 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 if self.small {
                     ui.label(RichText::new(super::clock(self.playhead)).monospace().size(12.5).color(c.accent));
-                    ui.label(RichText::new(format!("/ {}", super::clock(self.p.duration()))).monospace().size(12.5).color(c.dim));
+                    ui.label(RichText::new(format!("/ {}", super::clock(self.tayang.duration()))).monospace().size(12.5).color(c.dim));
                 } else {
                     ui.label(RichText::new(timecode(self.playhead, self.p.fps)).monospace().size(11.5).color(c.accent));
-                    ui.label(RichText::new(format!("| {}", timecode(self.p.duration(), self.p.fps))).monospace().size(11.5).color(c.dim));
+                    ui.label(RichText::new(format!("| {}", timecode(self.tayang.duration(), self.p.fps))).monospace().size(11.5).color(c.dim));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if super::theme::icon_btn(ui, true, if self.full { ic::CORNERS_IN } else { ic::CORNERS_OUT }, if self.full { "Keluar dari layar penuh" } else { "Layar penuh" }, "") {
@@ -277,21 +320,23 @@ impl App {
                 self.toggle_play();
             }
         });
+        }
         ui.painter().rect_filled(ui.available_rect_before_wrap(), 0, if self.small && !self.full { c.bg } else { c.stage });
-        let area = ui.available_rect_before_wrap().shrink(if self.full { 0.0 } else if self.small { 4.0 } else { 10.0 });
+        let area = ui.available_rect_before_wrap().shrink(if self.full { 0.0 } else if self.small { 4.0 } else if warna { 0.0 } else { 10.0 });
         let a = self.p.ratio.aspect() as f32;
         let size = if area.width() / area.height() > a { vec2(area.height() * a, area.height()) } else { vec2(area.width(), area.width() / a) };
         if size.x < 20.0 || size.y < 20.0 {
             return;
         }
-        let rect = Rect::from_center_size(area.center(), size);
+        let (geser, size) = if warna && !self.full { self.perbesaran(ui, area, size) } else { (Vec2::ZERO, size) };
+        let rect = Rect::from_center_size(area.center() + geser, size);
         let r = ui.interact(rect, ui.scope_id().with("kanvas"), Sense::click_and_drag());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Pratinjau"));
         // Resolusi pratinjau mengikuti layar, dibatasi agar tetap ringan.
         let k = (ui.ctx().pixels_per_point() * size.y.min(size.x)).clamp(120.0, 720.0) / size.y.min(size.x);
         let e = |v: f32| ((v * k / 2.0).round() as u32 * 2).max(2);
         let (w, h) = (e(size.x), e(size.y));
-        let (p, at, playing) = (self.p.clone(), self.playhead, self.player.playing());
+        let (p, at, playing) = (self.tayang_warna(), self.playhead, self.player.playing());
         // Di ujung timeline tampilkan frame terakhir, bukan layar kosong.
         let at = if at >= p.duration() && at > 0 { p.duration() - 1 } else { at };
         let Some(pv) = &mut self.preview else {
@@ -312,6 +357,9 @@ impl App {
                 r
             }
         };
+        if let Some(t) = &pv.target {
+            pv.skop.langkah(ui.ctx(), &pv.rs.device, &pv.rs.queue, &t.0, &p, at, !waiting);
+        }
         let paint = ui.painter().with_clip_rect(ui.max_rect());
         paint.image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         paint.rect_stroke(rect, 0, Stroke::new(1.0, c.line), StrokeKind::Outside);
@@ -323,10 +371,23 @@ impl App {
             paint.text(rect.center() + vec2(0.0, 28.0), egui::Align2::CENTER_CENTER, t2, egui::FontId::proportional(13.0), Color32::from_gray(160));
         }
         self.prompter_view(ui, rect, &paint);
-        if waiting && !playing {
-            paint.text(rect.right_top() + vec2(-8.0, 8.0), egui::Align2::RIGHT_TOP, "Menyiapkan gambar…", egui::FontId::proportional(12.0), Color32::from_gray(210));
+        let preparing = self.preview.as_ref().is_some_and(|p| p.preparing());
+        if waiting && preparing {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
-        let boxes: Vec<_> = self.preview.as_ref().unwrap().boxes.clone();
+        if waiting && (preparing || !playing) {
+            paint.text(rect.right_top() + vec2(-8.0, 8.0), egui::Align2::RIGHT_TOP, if preparing { "Menyiapkan efek…" } else { "Menyiapkan gambar…" }, egui::FontId::proportional(12.0), Color32::from_gray(210));
+        }
+        if let Some(f) = self.preview.as_ref().and_then(|p| p.dimatikan()) {
+            let t = paint.layout(format!("Dimatikan di perangkat ini: {f}"), egui::FontId::proportional(12.0), Color32::from_rgb(255, 200, 90), (rect.width() - 16.0).max(80.0));
+            paint.galley(rect.left_bottom() + vec2(8.0, -8.0 - t.size().y), t, Color32::WHITE);
+        }
+        if warna {
+            self.geser_warna(&r);
+            return;
+        }
+        // Klip outro bukan bagian proyek, jadi tidak bisa dipilih atau digeser.
+        let boxes: Vec<_> = self.preview.as_ref().unwrap().boxes.iter().filter(|b| self.p.clip(b.0).is_some()).copied().collect();
         let scale = rect.width() / w as f32;
         let to_screen = |q: Pos2| rect.min + q.to_vec2() * scale;
         let rot = |v: Vec2, a: f32| vec2(v.x * a.cos() - v.y * a.sin(), v.x * a.sin() + v.y * a.cos());
