@@ -4,4 +4,12 @@
 /vendor/
 # Kunci rilis: jangan pernah diunggah.
 /rahasia/
+.env
+.env.*
+client_secret*.json
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.pem
 __pycache__/

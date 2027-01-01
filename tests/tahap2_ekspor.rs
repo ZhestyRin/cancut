@@ -114,3 +114,51 @@ fn batal_disk_dan_file_asli() {
     assert!(!s.path.exists() && !s.path.with_extension("part.mp4").exists());
     assert_eq!(before, hash(src.as_ref()));
 }
+/// Rekaman HP: laju frame berubah di tengah, dan suaranya mulai sedikit sesudah gambar.
+#[test]
+fn rekaman_hp_laju_berubah_tetap_sinkron() {
+    let out = dir("media").join("uji-rekaman-hp.mp4");
+    let video = "color=black:s=640x360:r=60:d=20,drawbox=c=white:t=fill:enable='lt(mod(t,1),0.1)',select='if(lt(t,10),1,not(mod(n,3)))'";
+    let audio = "aevalsrc='if(lt(mod(t+0.35,1),0.1),0.8*sin(2*PI*1000*t),0)':s=48000:d=19.6";
+    ff(&["-f", "lavfi", "-i", video, "-itsoffset", "0.35", "-f", "lavfi", "-i", audio, "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"], &out);
+    let j = info(&out);
+    let late = j["streams"].as_array().unwrap().iter().find(|s| s["codec_type"] == "audio").unwrap()["start_time"].as_str().unwrap().parse::<f64>().unwrap();
+    assert!((late - 0.35).abs() < 0.03, "video ujinya harus punya jeda suara: {late}");
+    let mut e = editor();
+    let m = import(&mut e, &out);
+    add(&mut e, m, 0.0, 0.5, 19.5);
+    e.apply(&serde_json::from_value(json!({"cmd":"set_canvas","fps":30})).unwrap(), &NoServices).unwrap();
+    let s = settings("laju-berubah.mp4", 360, 30, Codec::H264, Some(Engine::Cpu));
+    run(e.project(), &lib("ekspor-vfr"), &s, &Progress::default()).unwrap();
+    let (flash, beep) = sync_marks(&s.path);
+    let worst = flash.iter().zip(&beep).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+    println!("{} kilat, {} bunyi, selisih terbesar {:.1} ms", flash.len(), beep.len(), worst * 1000.0);
+    assert!(flash.len() == 19 && beep.len() == 19 && worst < 0.040, "selisih {worst}: {flash:?} {beep:?}");
+}
+/// Video yang diimpor saat kamera masih menyimpannya: ditunggu, bukan ditolak sebagai file yang tidak dikenal.
+#[test]
+fn video_yang_masih_disimpan_kamera_ditunggu() {
+    let whole = std::fs::read(sync_clip(640, 360, 30, 5)).unwrap();
+    let f = dir("media").join("uji-sedang-direkam.mp4");
+    let part = &whole[..whole.len() / 2];
+    std::fs::write(&f, part).unwrap();
+    let (g, rest) = (f.clone(), whole.clone());
+    let camera = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        std::fs::write(g, rest).unwrap();
+    });
+    let m = cancut::media::probe(&f);
+    camera.join().unwrap();
+    assert!((cancut::model::secs(m.unwrap().duration) - 5.0).abs() < 0.1);
+    // File lama yang memang terpotong: langsung ditolak, dan alasannya jelas.
+    std::fs::write(&f, part).unwrap();
+    std::fs::File::options().write(true).open(&f).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+    let t = std::time::Instant::now();
+    let e = cancut::media::probe(&f).unwrap_err().to_string();
+    assert!(t.elapsed().as_secs() < 3 && e.contains("belum selesai disimpan"), "{e}");
+    // Bukan media: alasan dari FFmpeg ikut ditampilkan, tanpa lokasi file.
+    let t = dir("media").join("uji-bukan-media.mp4");
+    std::fs::write(&t, "ini bukan video ".repeat(200)).unwrap();
+    let e = cancut::media::probe(&t).unwrap_err().to_string();
+    assert!(e.contains("Invalid data") && !e.contains("target"), "{e}");
+}

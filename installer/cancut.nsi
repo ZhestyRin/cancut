@@ -64,6 +64,7 @@ Section "CanCut (wajib)" UTAMA
   File "${AKAR}\vendor\ffmpeg\*.*"
   SetOutPath "$INSTDIR\whisper"
   File "${AKAR}\vendor\whisper\*.*"
+  File /nonfatal "${CRT}\*.dll"
   SetOutPath "$INSTDIR\models"
   File "${AKAR}\vendor\models\modnet.onnx"
   File "${AKAR}\vendor\models\yunet.onnx"

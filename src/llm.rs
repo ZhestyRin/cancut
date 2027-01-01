@@ -55,8 +55,7 @@ impl Provider {
     pub fn needs_key(self) -> bool {
         !self.is_cli() && self != Local
     }
-    /// Siapa yang menerima data, untuk ditampilkan saat meminta izin.
-    pub fn receiver(self) -> &'static str {
+    fn receiver(self) -> &'static str {
         match self {
             ClaudeCli | Anthropic => "Anthropic",
             CodexCli | OpenAi => "OpenAI",
@@ -75,7 +74,10 @@ impl Provider {
         }
     }
     fn base(self, local: &str) -> String {
-        if let Ok(u) = std::env::var(format!("CANCUT_{}_URL", self.id().to_uppercase())) {
+        // Hanya di versi uji: di versi rilis, kunci tidak boleh bisa dibelokkan ke alamat lain.
+        if cfg!(debug_assertions)
+            && let Ok(u) = std::env::var(format!("CANCUT_{}_URL", self.id().to_uppercase()))
+        {
             return u;
         }
         match self {
@@ -119,11 +121,12 @@ pub fn base64(b: &[u8]) -> String {
     s
 }
 
-fn http() -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(15))).timeout_global(Some(Duration::from_secs(600))).build().into()
+/// Pengalihan tidak diikuti, supaya kunci dan isi percakapan tidak pindah ke alamat lain.
+fn http(url: &str) -> ureq::Agent {
+    ureq::Agent::config_builder().https_only(url.starts_with("https://")).max_redirects(0).http_status_as_error(false).timeout_connect(Some(Duration::from_secs(15))).timeout_global(Some(Duration::from_secs(600))).build().into()
 }
 fn send(url: &str, headers: &[(&str, String)], body: Option<&Value>) -> Result<Value> {
-    let a = http();
+    let a = http(url);
     let r = match body {
         Some(b) => {
             let mut q = a.post(url);
@@ -153,6 +156,7 @@ fn send(url: &str, headers: &[(&str, String)], body: Option<&Value>) -> Result<V
                 404 => "Model atau alamat tidak ditemukan.",
                 402 => "Saldo tidak cukup.",
                 429 => "Batas pemakaian tercapai. Coba lagi nanti.",
+                300..=399 => "Server mengalihkan ke alamat lain. Isi langsung alamat tujuannya.",
                 500.. => "Layanan AI sedang bermasalah.",
                 _ => "Permintaan ditolak.",
             },
@@ -165,9 +169,53 @@ fn send(url: &str, headers: &[(&str, String)], body: Option<&Value>) -> Result<V
     Ok(v)
 }
 
+/// Server dari sebuah alamat (skema, host, port), dan apakah server itu ada di perangkat ini sendiri.
+fn origin(url: &str) -> Option<(String, bool)> {
+    let u: ureq::http::Uri = url.trim().parse().ok()?;
+    let host = u.host()?;
+    let here = host.eq_ignore_ascii_case("localhost") || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|i| i.is_loopback());
+    let at = u.authority()?.as_str().rsplit('@').next()?.to_ascii_lowercase();
+    Some((format!("{}://{at}", u.scheme_str()?), here))
+}
+/// Kunci server lokal disimpan bersama alamatnya ("<server> <kunci>") dan hanya berlaku untuk server itu.
+fn bound(saved: &str, url: &str) -> Option<String> {
+    let (at, key) = saved.split_once(' ')?;
+    (origin(url)?.0 == at).then(|| key.to_string())
+}
+
+/// Hanya Anthropic yang membagi daftarnya per halaman. Google menolak permintaan yang memuat `limit` (#43).
+fn daftar_model(p: Provider, base: &str, headers: &[(&str, String)]) -> Result<Vec<String>> {
+    let v = send(&format!("{base}/models{}", if p == Anthropic { "?limit=1000" } else { "" }), headers, None)?;
+    let mut m: Vec<String> = v["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str()).map(|s| s.trim_start_matches("models/").to_string()).collect();
+    m.sort();
+    Ok(m)
+}
+
 impl Client {
+    /// Kunci tersimpan untuk penyedia ini; untuk server lokal, hanya bila alamatnya masih sama.
+    pub fn key(&self) -> Option<String> {
+        let k = secrets::load(self.provider.id())?;
+        if self.provider == Local { bound(&k, &self.local_url) } else { Some(k) }
+    }
+    pub fn save_key(&self, key: &str) -> Result<()> {
+        if self.provider != Local {
+            return secrets::save(self.provider.id(), key);
+        }
+        let (at, here) = origin(&self.local_url).context("Alamat server tidak valid")?;
+        if !here && !at.starts_with("https://") {
+            bail!("API key hanya bisa dipakai lewat https://, kecuali servernya di perangkat ini");
+        }
+        secrets::save(self.provider.id(), &format!("{at} {}", key.trim()))
+    }
+    /// Siapa yang menerima data, untuk ditampilkan saat meminta izin.
+    pub fn receiver(&self) -> String {
+        match origin(&self.local_url) {
+            Some((at, false)) if self.provider == Local => format!("server {at}"),
+            _ => self.provider.receiver().into(),
+        }
+    }
     fn headers(&self) -> Result<Vec<(&'static str, String)>> {
-        let key = secrets::load(self.provider.id());
+        let key = self.key();
         if self.provider.needs_key() && key.is_none() {
             bail!("API key {} belum diisi", self.provider.label());
         }
@@ -181,10 +229,7 @@ impl Client {
         if self.provider.is_cli() {
             return Ok(vec![]);
         }
-        let v = send(&format!("{}/models?limit=1000", self.provider.base(&self.local_url)), &self.headers()?, None)?;
-        let mut m: Vec<String> = v["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str()).map(|s| s.trim_start_matches("models/").to_string()).collect();
-        m.sort();
-        Ok(m)
+        daftar_model(self.provider, &self.provider.base(&self.local_url), &self.headers()?)
     }
     /// Kirim percakapan dan terima satu jawaban teks.
     pub fn chat(&self, system: &str, msgs: &[Message], cancel: &AtomicBool) -> Result<(String, Usage)> {
@@ -305,7 +350,9 @@ fn cli_command(exe: &PathBuf) -> Command {
 }
 pub fn cli_path(p: Provider) -> Option<PathBuf> {
     let name = if p == ClaudeCli { "claude" } else { "codex" };
-    if let Ok(x) = std::env::var(format!("CANCUT_{}_EXE", name.to_uppercase())) {
+    if cfg!(debug_assertions)
+        && let Ok(x) = std::env::var(format!("CANCUT_{}_EXE", name.to_uppercase()))
+    {
         return Some(x.into());
     }
     let path = std::env::var_os("PATH")?;
@@ -386,4 +433,67 @@ pub fn thousands(n: u64) -> String {
         o.push(c);
     }
     o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Server tiruan: menolak parameter yang tidak dikenal seperti Google (#43), dan mencatat alamat yang diminta.
+    fn server_model(tolak_limit: bool) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (url, lihat) = (format!("http://{}/v1", l.local_addr().unwrap()), std::sync::Arc::new(Mutex::new(vec![])));
+        let catat = lihat.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let mut s = s.unwrap();
+                let mut baris = vec![];
+                for l in BufReader::new(s.try_clone().unwrap()).lines().map_while(|l| l.ok()) {
+                    if l.is_empty() {
+                        break;
+                    }
+                    baris.push(l);
+                }
+                let minta = baris.first().cloned().unwrap_or_default();
+                let (st, isi) = if tolak_limit && minta.contains("limit") {
+                    ("400 Bad Request", r#"[{"error":{"code":400,"message":"Invalid JSON payload received. Unknown name \"limit\": Cannot bind query parameter."}}]"#)
+                } else {
+                    ("200 OK", r#"{"data":[{"id":"models/gemini-b"},{"id":"models/gemini-a"}]}"#)
+                };
+                catat.lock().unwrap().push(minta);
+                let _ = write!(s, "HTTP/1.1 {st}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{isi}", isi.len());
+            }
+        });
+        (url, lihat)
+    }
+    #[test]
+    fn daftar_model_tanpa_parameter_yang_ditolak() {
+        for p in [Gemini, OpenAi, OpenRouter, Local] {
+            let (url, lihat) = server_model(true);
+            assert_eq!(daftar_model(p, &url, &[]).map_err(|e| e.to_string()), Ok(vec!["gemini-a".into(), "gemini-b".into()]), "{p:?}");
+            assert_eq!(*lihat.lock().unwrap(), ["GET /v1/models HTTP/1.1"], "{p:?}");
+        }
+        // Tanpa `limit`, Anthropic hanya mengirim 20 model pertama.
+        let (url, lihat) = server_model(false);
+        daftar_model(Anthropic, &url, &[]).unwrap();
+        assert_eq!(*lihat.lock().unwrap(), ["GET /v1/models?limit=1000 HTTP/1.1"]);
+    }
+    #[test]
+    fn kunci_terikat_ke_servernya() {
+        assert_eq!(origin("http://LOCALHOST:11434/v1"), Some(("http://localhost:11434".into(), true)));
+        assert_eq!(origin("http://[::1]:80/"), Some(("http://[::1]:80".into(), true)));
+        assert_eq!(origin("https://nama@ai.x.id/v1"), Some(("https://ai.x.id".into(), false)));
+        assert!(!origin("http://localhost.x.id/v1").unwrap().1 && !origin("http://127.0.0.1@x.id/v1").unwrap().1);
+        assert_eq!((origin("bukan alamat"), origin("")), (None, None));
+        let saved = "https://ai.x.id kunci";
+        assert_eq!(bound(saved, "https://ai.x.id/v2").as_deref(), Some("kunci"));
+        for other in ["https://lain.id/v1", "http://ai.x.id/v1", "https://ai.x.id:8443/v1", ""] {
+            assert_eq!(bound(saved, other), None, "{other}");
+        }
+        // Kunci dari versi lama tidak mencatat servernya, jadi harus diisi ulang.
+        assert_eq!(bound("kunci-lama", "https://ai.x.id/v1"), None);
+        let c = |url: &str| Client { provider: Local, model: String::new(), local_url: url.into() };
+        assert_eq!((c("http://127.0.0.1:1/v1").receiver(), c("https://ai.x.id/v1").receiver()), ("server lokal Anda".into(), "server https://ai.x.id".into()));
+        assert!(c("http://ai.x.id/v1").save_key("k").is_err());
+    }
 }

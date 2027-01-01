@@ -34,6 +34,7 @@ out += [
     "  Siapa pun yang membagikan APK ini juga wajib menyediakan kode sumber versi tersebut.",
     *[f"  - {n} {v['Version']} - {v['Homepage']}" for n, v in sorted(hp.items())],
     "whisper.cpp b5907 untuk Windows dan v1.9.6 untuk Android (whisper-cli, ggml) - MIT - https://github.com/ggml-org/whisper.cpp",
+    "Pustaka Visual C++ (Microsoft), dipakai whisper.cpp di Windows - boleh dibagikan sesuai lisensi Visual Studio - https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files",
     "Model suara Whisper (OpenAI), format ggml - MIT - https://huggingface.co/ggerganov/whisper.cpp",
     "  Diunduh hanya bila subtitle otomatis dipakai.",
     "MODNet, pemisah latar potret - Apache-2.0 - https://github.com/ZHKKKe/MODNet",

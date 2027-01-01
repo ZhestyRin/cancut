@@ -598,8 +598,8 @@ fn tpl_vlog_estetik() -> Template {
         c.keys.insert(
             Prop::Scale,
             vec![
-                Key { t: 0, v: 1.0, ease: Ease::Smooth },
-                Key { t: durs[i], v: 1.08, ease: Ease::Smooth },
+                Key { t: 0, v: 1.0, ease: Ease::Smooth, bezier: None },
+                Key { t: durs[i], v: 1.08, ease: Ease::Smooth, bezier: None },
             ],
         );
         if i > 0 {
@@ -777,8 +777,8 @@ fn tpl_kenangan_foto() -> Template {
         c.keys.insert(
             Prop::Scale,
             vec![
-                Key { t: 0, v: s0, ease: Ease::Smooth },
-                Key { t: dur, v: s1, ease: Ease::Smooth },
+                Key { t: 0, v: s0, ease: Ease::Smooth, bezier: None },
+                Key { t: dur, v: s1, ease: Ease::Smooth, bezier: None },
             ],
         );
         if i > 0 {
