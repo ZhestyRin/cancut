@@ -256,6 +256,8 @@ pub struct StyledSubtitle {
     pub fade_in: f64,
     #[serde(default)]
     pub fade_out: f64,
+    #[serde(default)]
+    pub layer: i32,
 }
 
 fn d_thr() -> f32 {
@@ -893,12 +895,20 @@ fn styled_subtitles(p: &mut Project, items: &[StyledSubtitle]) -> Result<Vec<u64
         return Ok(ids);
     }
     let existing = p.tracks.iter().find(|t| t.kind == TrackKind::Text && !t.locked && t.name == "Subtitle").map(|t| t.id);
-    let tid = existing.unwrap_or_else(|| {
+    let base_tid = existing.unwrap_or_else(|| {
         let id = p.add_track(TrackKind::Text);
         p.track_mut(id).unwrap().name = "Subtitle".into();
         id
     });
-    for item in items {
+    // Urutkan berdasarkan layer menaik agar layer lebih tinggi selalu berada di track lebih atas
+    // (digambar belakangan di scene::evaluate), walau mulai lebih awal atau lebih akhir.
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&i| (items[i].layer, i));
+    let mut layer_tracks: std::collections::BTreeMap<i32, Vec<u64>> = std::collections::BTreeMap::new();
+    let mut first_layer: Option<i32> = None;
+
+    for idx in order {
+        let item = &items[idx];
         let (s, e) = (time(item.start)?, time(item.end)?);
         if item.style.text.trim().is_empty() || e <= s {
             continue;
@@ -916,7 +926,31 @@ fn styled_subtitles(p: &mut Project, items: &[StyledSubtitle]) -> Result<Vec<u64
         let fo = time(item.fade_out.max(0.0))?.min(dur - fi);
         c.video_fade_in = fi;
         c.video_fade_out = fo;
-        place(p, c, Some(tid))?;
+
+        let tracks_for_layer = layer_tracks.entry(item.layer).or_insert_with(|| {
+            if first_layer.is_none() {
+                first_layer = Some(item.layer);
+                vec![base_tid]
+            } else {
+                let tid = p.add_track(TrackKind::Text);
+                p.track_mut(tid).unwrap().name = format!("Subtitle L{}", item.layer);
+                vec![tid]
+            }
+        });
+        let free_tid = tracks_for_layer
+            .iter()
+            .copied()
+            .find(|&tid| p.track(tid).is_some_and(|t| !t.locked && free(t, c.start, c.end(), c.id)));
+        let tid = match free_tid {
+            Some(tid) => tid,
+            None => {
+                let tid = p.add_track(TrackKind::Text);
+                p.track_mut(tid).unwrap().name = if first_layer == Some(item.layer) { "Subtitle".into() } else { format!("Subtitle L{}", item.layer) };
+                tracks_for_layer.push(tid);
+                tid
+            }
+        };
+        p.track_mut(tid).unwrap().clips.push(c);
         ids.push(id);
     }
     Ok(ids)

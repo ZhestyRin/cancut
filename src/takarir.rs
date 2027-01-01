@@ -160,9 +160,22 @@ impl AssImport {
                 opacity: c.opacity,
                 fade_in: secs(c.fade_in),
                 fade_out: secs(c.fade_out),
+                layer: c.layer,
             })
             .collect()
     }
+}
+
+fn is_ass_dialogue_line(t: &str) -> bool {
+    let Some(rest) = t.get(..9).filter(|p| p.eq_ignore_ascii_case("dialogue:")).map(|_| &t[9..]) else {
+        return false;
+    };
+    let mut parts = rest.splitn(10, ',');
+    let Some(_layer) = parts.next() else { return false };
+    let Some(start) = parts.next() else { return false };
+    let Some(end) = parts.next() else { return false };
+    // Baris Dialogue ASS/SSA selalu punya 10 kolom (9 koma) dan kolom 2-3 berupa waktu valid.
+    parts.count() >= 7 && ass_time(start).is_some() && ass_time(end).is_some()
 }
 
 /// Benar bila isi teks adalah berkas SubStation Alpha (`.ass` / `.ssa`).
@@ -173,7 +186,7 @@ pub fn is_ass(s: &str) -> bool {
             || t.eq_ignore_ascii_case("[V4+ Styles]")
             || t.eq_ignore_ascii_case("[V4 Styles]")
             || t.eq_ignore_ascii_case("[Events]")
-            || t.len() >= 9 && t[..9].eq_ignore_ascii_case("dialogue:")
+            || is_ass_dialogue_line(t)
     })
 }
 
@@ -184,6 +197,7 @@ struct AssStyle {
     primary_color: [u8; 3],
     primary_opacity: f32,
     outline_color: [u8; 3],
+    outline_opacity: f32,
     back_color: [u8; 3],
     back_opacity: f32,
     bold: bool,
@@ -206,6 +220,7 @@ impl Default for AssStyle {
             primary_color: [255, 255, 255],
             primary_opacity: 1.0,
             outline_color: [0, 0, 0],
+            outline_opacity: 1.0,
             back_color: [0, 0, 0],
             back_opacity: 0.5,
             bold: false,
@@ -289,20 +304,23 @@ fn parse_two_f32(s: &str) -> Option<(f32, f32)> {
 #[derive(Default)]
 struct InlineState {
     pos: Option<(f32, f32)>,
+    alignment: Option<u8>,
     fade_in_ms: f64,
     fade_out_ms: f64,
 }
 
-fn apply_tag(tag: &str, st: &mut AssStyle, base: &AssStyle, styles: &HashMap<String, AssStyle>, inline: &mut InlineState, drawing: &mut bool, unsupported: &mut BTreeSet<&'static str>) {
+/// Terapkan satu tag override ASS. Mengembalikan `true` bila tag ini mengubah gaya karakter (bukan tag tingkat baris).
+fn apply_tag(tag: &str, st: &mut AssStyle, base: &AssStyle, styles: &HashMap<String, AssStyle>, inline: &mut InlineState, drawing: &mut bool, unsupported: &mut BTreeSet<&'static str>) -> bool {
     let t = tag.trim();
     if t.is_empty() {
-        return;
+        return false;
     }
     // Urutan penting: awalan lebih panjang diperiksa lebih dulu.
     if let Some(rest) = t.strip_prefix("pos") {
         if let Some(p) = parse_two_f32(rest) {
             inline.pos = Some(p);
         }
+        return false;
     } else if let Some(rest) = t.strip_prefix("move") {
         if rest.starts_with('(') {
             unsupported.insert("\\move");
@@ -310,6 +328,7 @@ fn apply_tag(tag: &str, st: &mut AssStyle, base: &AssStyle, styles: &HashMap<Str
                 inline.pos = Some(p);
             }
         }
+        return false;
     } else if let Some(rest) = t.strip_prefix("fad") {
         if rest.starts_with('e') {
             unsupported.insert("\\fade");
@@ -317,68 +336,102 @@ fn apply_tag(tag: &str, st: &mut AssStyle, base: &AssStyle, styles: &HashMap<Str
             inline.fade_in_ms = a.max(0.0) as f64;
             inline.fade_out_ms = b.max(0.0) as f64;
         }
+        return false;
     } else if let Some(rest) = t.strip_prefix("an") {
         if let Ok(n) = rest.trim().parse::<u8>()
             && (1..=9).contains(&n)
         {
+            inline.alignment = Some(n);
             st.alignment = n;
         }
+        return false;
     } else if let Some(rest) = t.strip_prefix("alpha") {
         if let Some(op) = ass_alpha(rest) {
             st.primary_opacity = op;
+            return true;
         }
     } else if let Some(rest) = t.strip_prefix("1a") {
         if let Some(op) = ass_alpha(rest) {
             st.primary_opacity = op;
+            return true;
         }
+    } else if t.starts_with("2a") || t.starts_with("3a") || t.starts_with("4a") {
+        unsupported.insert("\\2a/\\3a/\\4a");
+        return false;
     } else if let Some(rest) = t.strip_prefix("1c") {
         if let Some((rgb, _)) = ass_color(rest) {
             st.primary_color = rgb;
+            return true;
         }
+    } else if t.starts_with("2c") {
+        unsupported.insert("\\2c");
+        return false;
     } else if let Some(rest) = t.strip_prefix("3c") {
         if let Some((rgb, _)) = ass_color(rest) {
             st.outline_color = rgb;
+            return true;
         }
     } else if let Some(rest) = t.strip_prefix("4c") {
         if let Some((rgb, _)) = ass_color(rest) {
             st.back_color = rgb;
+            return true;
         }
     } else if let Some(rest) = t.strip_prefix("fn") {
         let name = rest.trim();
         st.font = if name.is_empty() { base.font.clone() } else { name.to_string() };
+        return true;
     } else if let Some(rest) = t.strip_prefix("fsp") {
         if let Ok(v) = rest.trim().parse::<f32>() {
             st.spacing = v;
+            return true;
         }
-    } else if let Some(rest) = t.strip_prefix("fscx").or_else(|| t.strip_prefix("fscy")) {
-        let _ = rest;
+    } else if t.starts_with("fscx") || t.starts_with("fscy") {
         unsupported.insert("\\fscx/\\fscy");
+        return false;
+    } else if t.starts_with("fax") || t.starts_with("fay") {
+        unsupported.insert("\\fax/\\fay");
+        return false;
     } else if let Some(rest) = t.strip_prefix("fs") {
         if let Ok(v) = rest.trim().parse::<f32>()
             && v > 0.0
         {
             st.fontsize = v;
+            return true;
         }
+    } else if t.starts_with("xbord") || t.starts_with("ybord") {
+        unsupported.insert("\\xbord/\\ybord");
+        return false;
+    } else if t.starts_with("xshad") || t.starts_with("yshad") {
+        unsupported.insert("\\xshad/\\yshad");
+        return false;
     } else if let Some(rest) = t.strip_prefix("bord") {
         if let Ok(v) = rest.trim().parse::<f32>() {
             st.outline = v.max(0.0);
+            return true;
         }
     } else if let Some(rest) = t.strip_prefix("shad") {
         if let Ok(v) = rest.trim().parse::<f32>() {
             st.shadow = v.max(0.0);
+            return true;
         }
     } else if t.starts_with("clip(") || t.starts_with("iclip(") {
         unsupported.insert("\\clip");
+        return false;
     } else if t.starts_with("t(") {
         unsupported.insert("\\t");
+        return false;
     } else if t.starts_with("org(") {
         unsupported.insert("\\org");
+        return false;
     } else if t.starts_with("blur") || t.starts_with("be") {
         unsupported.insert("\\blur");
+        return false;
     } else if t.starts_with("frz") || t.starts_with("frx") || t.starts_with("fry") || t.starts_with("fr") {
         unsupported.insert("\\fr");
+        return false;
     } else if t.starts_with("kf") || t.starts_with("ko") || t.starts_with('K') || (t.starts_with('k') && t[1..].chars().next().is_some_and(|c| c.is_ascii_digit())) {
         unsupported.insert("\\k (karaoke)");
+        return false;
     } else if let Some(rest) = t.strip_prefix('p')
         && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
     {
@@ -388,37 +441,65 @@ fn apply_tag(tag: &str, st: &mut AssStyle, base: &AssStyle, styles: &HashMap<Str
                 unsupported.insert("\\p (vektor)");
             }
         }
+        return false;
+    } else if let Some(rest) = t.strip_prefix('u')
+        && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+    {
+        unsupported.insert("\\u");
+        return false;
+    } else if let Some(rest) = t.strip_prefix('s')
+        && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+    {
+        unsupported.insert("\\s");
+        return false;
+    } else if let Some(rest) = t.strip_prefix('q')
+        && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+    {
+        unsupported.insert("\\q");
+        return false;
     } else if let Some(rest) = t.strip_prefix('c')
         && (rest.starts_with('&') || rest.starts_with('H') || rest.starts_with('h'))
     {
         if let Some((rgb, _)) = ass_color(rest) {
             st.primary_color = rgb;
+            return true;
         }
     } else if let Some(rest) = t.strip_prefix('b')
         && rest.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-')
     {
         st.bold = ass_bool(rest);
+        return true;
     } else if let Some(rest) = t.strip_prefix('i')
         && rest.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-')
     {
         st.italic = ass_bool(rest);
+        return true;
     } else if let Some(rest) = t.strip_prefix('a')
         && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
     {
         if let Ok(n) = rest.trim().parse::<i32>() {
-            st.alignment = ssa_to_ass_align(n);
+            let al = ssa_to_ass_align(n);
+            inline.alignment = Some(al);
+            st.alignment = al;
         }
+        return false;
     } else if let Some(rest) = t.strip_prefix('r')
         && !t.starts_with("rb")
     {
+        // Di libass, \r mereset gaya teks tetapi tidak mengubah alignment (\an/\a) baris.
+        let saved_align = inline.alignment.unwrap_or(st.alignment);
         let name = rest.trim().to_lowercase();
         *st = if name.is_empty() { base.clone() } else { styles.get(&name).cloned().unwrap_or_else(|| base.clone()) };
+        st.alignment = saved_align;
+        return true;
     }
+    false
 }
 
-/// Baca teks dialog ASS/SSA: pisahkan blok `{...}`, terapkan tag yang didukung, dan ubah `\N`/`\n`/`\h`.
+/// Baca teks dialog ASS/SSA: pisahkan blok `{...}`, pakai gaya pada karakter terlihat pertama, dan ubah `\N`/`\n`/`\h`.
 fn parse_ass_text(raw: &str, base: &AssStyle, styles: &HashMap<String, AssStyle>, unsupported: &mut BTreeSet<&'static str>) -> (String, AssStyle, InlineState) {
     let mut st = base.clone();
+    let mut first_style: Option<AssStyle> = None;
     let mut inline = InlineState::default();
     let mut out = String::with_capacity(raw.len());
     let mut drawing = false;
@@ -433,13 +514,19 @@ fn parse_ass_text(raw: &str, base: &AssStyle, styles: &HashMap<String, AssStyle>
                     // Pisahkan per '\', tetapi jaga tanda kurung (mis. \t(0,500,\fs40)).
                     let mut start = None;
                     let mut depth = 0i32;
+                    let mut run_tag = |slice: &str| {
+                        let changed = apply_tag(slice, &mut st, base, styles, &mut inline, &mut drawing, unsupported);
+                        if changed && first_style.is_some() {
+                            unsupported.insert("gaya sebagian baris");
+                        }
+                    };
                     for (idx, ch) in block.char_indices() {
                         match ch {
                             '(' => depth += 1,
                             ')' if depth > 0 => depth -= 1,
                             '\\' if depth == 0 => {
                                 if let Some(s) = start {
-                                    apply_tag(&block[s..idx], &mut st, base, styles, &mut inline, &mut drawing, unsupported);
+                                    run_tag(&block[s..idx]);
                                 }
                                 start = Some(idx + 1);
                             }
@@ -447,7 +534,7 @@ fn parse_ass_text(raw: &str, base: &AssStyle, styles: &HashMap<String, AssStyle>
                         }
                     }
                     if let Some(s) = start {
-                        apply_tag(&block[s..], &mut st, base, styles, &mut inline, &mut drawing, unsupported);
+                        run_tag(&block[s..]);
                     }
                 }
                 i += end + 2;
@@ -472,6 +559,9 @@ fn parse_ass_text(raw: &str, base: &AssStyle, styles: &HashMap<String, AssStyle>
                 }
                 b'h' => {
                     if !drawing {
+                        if first_style.is_none() {
+                            first_style = Some(st.clone());
+                        }
                         out.push('\u{00A0}');
                     }
                     i += 2;
@@ -482,11 +572,18 @@ fn parse_ass_text(raw: &str, base: &AssStyle, styles: &HashMap<String, AssStyle>
         }
         let ch = raw[i..].chars().next().unwrap();
         if !drawing {
+            if first_style.is_none() && !ch.is_whitespace() {
+                first_style = Some(st.clone());
+            }
             out.push(ch);
         }
         i += ch.len_utf8();
     }
-    (out.trim().to_string(), st, inline)
+    let mut chosen = first_style.unwrap_or(st);
+    if let Some(al) = inline.alignment {
+        chosen.alignment = al;
+    }
+    (out.trim().to_string(), chosen, inline)
 }
 
 /// Baca file subtitle `.ass` atau `.ssa` lengkap dengan gaya dasar, posisi, dan skala terhadap `canvas`.
@@ -579,8 +676,9 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
                                 }
                             }
                             "outlinecolour" | "tertiarycolour" => {
-                                if let Some((rgb, _)) = ass_color(val) {
+                                if let Some((rgb, op)) = ass_color(val) {
                                     st.outline_color = rgb;
+                                    st.outline_opacity = op;
                                 }
                             }
                             "backcolour" => {
@@ -676,13 +774,16 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
         (None, Some(y)) => (y * 4.0 / 3.0, y),
         (None, None) => (384.0, 288.0),
     };
-    let (cw, ch) = (canvas.0.max(1) as f32, canvas.1.max(1) as f32);
+    let (cw_u, ch_u) = (canvas.0.max(1), canvas.1.max(1));
+    let (cw, ch) = (cw_u as f32, ch_u as f32);
     let short = cw.min(ch);
     let default_style = styles.get("default").cloned().unwrap_or_default();
+    let mut measurer = crate::text::TextRenderer::new();
 
     let mut unsupported: BTreeSet<&'static str> = BTreeSet::new();
     let mut fonts: Vec<String> = vec![];
-    let mut cues: Vec<(usize, AssCue)> = vec![];
+    // (orig_idx, has_pos, alignment, box_h, AssCue)
+    let mut cues: Vec<(usize, bool, u8, f32, AssCue)> = vec![];
 
     for (orig_idx, layer, start, end, style_name, d_ml, d_mr, d_mv, raw_text) in raw_events {
         let base = styles.get(&style_name).unwrap_or(&default_style);
@@ -694,30 +795,13 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
             fonts.push(st.font.clone());
         }
         // Ukuran teks di text.rs dihitung sebagai `size * min(cw, ch)`, sedangkan di ASS relatif terhadap PlayResY.
+        // Batas clamp disamakan dengan TextPatch::apply (size 0.01..0.5, outline 0.0..0.3, spacing -0.1..1.0).
         let size = ((st.fontsize / res_y) * (ch / short)).clamp(0.01, 0.5);
-        let outline = if st.border_style == 3 { 0.0 } else { (st.outline / st.fontsize.max(1.0)).clamp(0.0, 0.5) };
+        let outline = if st.border_style == 3 { 0.0 } else { (st.outline / st.fontsize.max(1.0)).clamp(0.0, 0.3) };
         let align = match st.alignment {
             1 | 4 | 7 => 0,
             3 | 6 | 9 => 2,
             _ => 1,
-        };
-        let ml = if d_ml > 0.0 { d_ml } else { st.margin_l } / res_x;
-        let mr = if d_mr > 0.0 { d_mr } else { st.margin_r } / res_x;
-        let mv = if d_mv > 0.0 { d_mv } else { st.margin_v } / res_y;
-        let (x, y) = if let Some((px, py)) = inline.pos {
-            ((px / res_x - 0.5).clamp(-1.0, 1.0), (py / res_y - 0.5).clamp(-1.0, 1.0))
-        } else {
-            let x = match align {
-                0 => (-0.35 + ml).clamp(-0.46, 0.46),
-                2 => (0.35 - mr).clamp(-0.46, 0.46),
-                _ => ((ml - mr) * 0.5).clamp(-0.46, 0.46),
-            };
-            let y = match st.alignment {
-                7..=9 => (-0.5 + mv.max(0.06) + size * 0.5).clamp(-0.46, 0.46),
-                4..=6 => 0.0,
-                _ => (0.5 - mv.max(0.06) - size * 0.5).clamp(-0.46, 0.46),
-            };
-            (x, y)
         };
         let style = TextStyle {
             text,
@@ -730,15 +814,51 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
             outline_color: st.outline_color,
             shadow: st.border_style != 3 && st.shadow > 0.0,
             background: st.border_style == 3,
-            background_color: st.back_color,
-            background_opacity: st.back_opacity.clamp(0.0, 1.0),
+            // Di libass, kotak opaque BorderStyle=3 memakai OutlineColour (bukan BackColour).
+            background_color: if st.border_style == 3 { st.outline_color } else { st.back_color },
+            background_opacity: if st.border_style == 3 { st.outline_opacity.clamp(0.0, 1.0) } else { st.back_opacity.clamp(0.0, 1.0) },
             align,
             subtitle: true,
-            spacing: (st.spacing / st.fontsize.max(1.0)).clamp(-0.5, 2.0),
+            spacing: (st.spacing / st.fontsize.max(1.0)).clamp(-0.1, 1.0),
             ..Default::default()
+        };
+        let (tw, th) = measurer.measure(&style, cw_u, ch_u);
+        let (box_w, box_h) = (tw / cw, th / ch);
+        let ml = if d_ml > 0.0 { d_ml } else { st.margin_l } / res_x;
+        let mr = if d_mr > 0.0 { d_mr } else { st.margin_r } / res_x;
+        let mv = if d_mv > 0.0 { d_mv } else { st.margin_v } / res_y;
+        let (x, y) = if let Some((px, py)) = inline.pos {
+            // Koordinat \pos adalah titik jangkar sesuai \an1..\an9; geser ke titik tengah kotak teks.
+            let (ax, ay) = (px / res_x, py / res_y);
+            let x = match st.alignment {
+                1 | 4 | 7 => ax + box_w * 0.5 - 0.5,
+                3 | 6 | 9 => ax - box_w * 0.5 - 0.5,
+                _ => ax - 0.5,
+            };
+            let y = match st.alignment {
+                7..=9 => ay + box_h * 0.5 - 0.5,
+                4..=6 => ay - 0.5,
+                _ => ay - box_h * 0.5 - 0.5,
+            };
+            (x.clamp(-1.0, 1.0), y.clamp(-1.0, 1.0))
+        } else {
+            let x = match align {
+                0 => (ml + box_w * 0.5 - 0.5).clamp(-0.48, 0.48),
+                2 => (1.0 - mr - box_w * 0.5 - 0.5).clamp(-0.48, 0.48),
+                _ => ((ml - mr) * 0.5).clamp(-0.48, 0.48),
+            };
+            let y = match st.alignment {
+                7..=9 => (mv + box_h * 0.5 - 0.5).clamp(-0.48, 0.48),
+                4..=6 => 0.0,
+                _ => (1.0 - mv - box_h * 0.5 - 0.5).clamp(-0.48, 0.48),
+            };
+            (x, y)
         };
         cues.push((
             orig_idx,
+            inline.pos.is_some(),
+            st.alignment,
+            box_h,
             AssCue {
                 start: ticks(start),
                 end: ticks(end),
@@ -756,9 +876,38 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
     if cues.is_empty() {
         bail!("Tidak ada baris dialog di file ASS/SSA ini");
     }
-    cues.sort_by_key(|(orig_idx, c)| (c.start, c.layer, *orig_idx));
+    cues.sort_by_key(|(orig_idx, _, _, _, c)| (c.start, c.layer, *orig_idx));
+
+    // Susun vertikal dialog bersamaan tanpa \pos yang berada di zona vertikal yang sama agar tidak bertumpuk.
+    let mut placed: Vec<(Ticks, Ticks, u8, f32, f32)> = vec![];
+    for (_, has_pos, alignment, box_h, cue) in &mut cues {
+        if !*has_pos {
+            let band = match *alignment {
+                7..=9 => 2u8,
+                4..=6 => 1u8,
+                _ => 0u8,
+            };
+            let gap = 0.008;
+            loop {
+                let hit = placed
+                    .iter()
+                    .find(|(s, e, b, py, ph)| *b == band && *s < cue.end && cue.start < *e && (cue.y - *py).abs() < (*ph + *box_h) * 0.5 + gap * 0.5);
+                let Some(&(_, _, _, py, ph)) = hit else { break };
+                if band == 2 {
+                    cue.y = (py + (ph + *box_h) * 0.5 + gap).min(0.48);
+                } else {
+                    cue.y = (py - (ph + *box_h) * 0.5 - gap).max(-0.48);
+                }
+                if cue.y <= -0.48 || cue.y >= 0.48 {
+                    break;
+                }
+            }
+            placed.push((cue.start, cue.end, band, cue.y, *box_h));
+        }
+    }
+
     Ok(AssImport {
-        cues: cues.into_iter().map(|(_, c)| c).collect(),
+        cues: cues.into_iter().map(|(_, _, _, _, c)| c).collect(),
         fonts,
         unsupported: unsupported.into_iter().map(String::from).collect(),
     })
