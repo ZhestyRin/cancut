@@ -86,6 +86,7 @@ Android: FFmpeg 9.1-6 dan pustakanya, build GPL dari paket Termux - GPL-3.0-or-l
   - zlib 1.4 - https://www.zlib.net/
   - zstd 1.6.0 - https://github.com/facebook/zstd
 whisper.cpp b5907 untuk Windows dan v1.9.6 untuk Android (whisper-cli, ggml) - MIT - https://github.com/ggml-org/whisper.cpp
+Pustaka Visual C++ (Microsoft), dipakai whisper.cpp di Windows - boleh dibagikan sesuai lisensi Visual Studio - https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files
 Model suara Whisper (OpenAI), format ggml - MIT - https://huggingface.co/ggerganov/whisper.cpp
   Diunduh hanya bila subtitle otomatis dipakai.
 MODNet, pemisah latar potret - Apache-2.0 - https://github.com/ZHKKKe/MODNet
@@ -99,7 +100,7 @@ Hack - MIT dan Bitstream Vera; Ubuntu Light - Ubuntu Font Licence 1.0 (bawaan eg
 Noto Color Emoji - SIL Open Font License 1.1 - https://github.com/googlefonts/noto-emoji (hanya versi Android)
 Segoe UI, Roboto, dan huruf bawaan Windows atau Android lain dipakai dari sistem dan tidak ikut dibagikan.
 
-PUSTAKA RUST (347)
+PUSTAKA RUST (350)
 
 accesskit 0.25.2 - MIT OR Apache-2.0
 accesskit_consumer 0.39.3 - MIT OR Apache-2.0
@@ -112,6 +113,7 @@ android-activity 0.6.2 - MIT OR Apache-2.0
 android_system_properties 0.1.7 - MIT OR Apache-2.0
 anyhow 1.0.105 - MIT OR Apache-2.0
 anymap3 1.1.0 - BlueOak-1.0.0 OR MIT OR Apache-2.0
+arboard 3.7.0 - MIT OR Apache-2.0
 array-init 2.1.0 - MIT OR Apache-2.0
 arrayvec 0.7.9 - MIT OR Apache-2.0
 ash 0.38.0+1.3.281 - MIT OR Apache-2.0
@@ -133,6 +135,7 @@ byteorder-lite 0.1.0 - Unlicense OR MIT
 bytes 1.12.2 - MIT
 cfg-if 1.0.5 - MIT OR Apache-2.0
 chacha20 0.10.2 - MIT OR Apache-2.0
+clipboard-win 5.5.1 - BSL-1.0
 codespan-reporting 0.13.1 - Apache-2.0
 color 0.3.3 - Apache-2.0 OR MIT
 color_quant 1.1.0 - MIT
@@ -175,6 +178,7 @@ epaint_default_fonts 0.38.1 - (MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.
 equivalent 1.0.3 - Apache-2.0 OR MIT
 erased-serde 0.4.12 - MIT OR Apache-2.0
 errno 0.3.15 - MIT OR Apache-2.0
+error-code 3.4.1 - BSL-1.0
 euclid 0.22.14 - MIT OR Apache-2.0
 fax 0.2.7 - MIT
 fdeflate 0.3.7 - MIT OR Apache-2.0

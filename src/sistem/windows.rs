@@ -16,6 +16,20 @@ pub const NAMA: &str = "Windows";
 pub const PERANGKAT: &str = "komputer";
 pub const IZIN_MIK: &str = "Periksa izin mikrofon di Setelan Windows.";
 
+/// Pembuat dan nama semua GPU menurut Windows. Hanya membaca daftar: driver grafisnya tidak dimuat.
+pub fn kartu_grafis() -> Vec<(u32, String)> {
+    use windows::Win32::Graphics::Dxgi::*;
+    let mut v = vec![];
+    unsafe {
+        let Ok(f) = CreateDXGIFactory1::<IDXGIFactory1>() else { return v };
+        while let Ok(a) = f.EnumAdapters1(v.len() as u32) {
+            let Ok(d) = a.GetDesc1() else { break };
+            v.push((d.VendorId, String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string()));
+        }
+    }
+    v
+}
+
 // ---------- Proses dan file ----------
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -74,6 +88,35 @@ pub fn free_bytes(dir: &Path) -> Option<u64> {
     Some(n)
 }
 
+/// Tipe komputer, versi Windows, dan driver grafis yang terpasang, untuk log crash. Nama komputer dan akun tidak dibaca.
+pub fn perangkat() -> String {
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    let baca = |kunci: &str, nama: &str| {
+        let mut b = [0u16; 256];
+        let mut n = size_of_val(&b) as u32;
+        let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, &HSTRING::from(kunci), &HSTRING::from(nama), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr().cast()), Some(&mut n)) };
+        if r.is_ok() { String::from_utf16_lossy(&b[..n as usize / 2]).trim_matches(['\0', ' ']).to_string() } else { String::new() }
+    };
+    let (bios, win) = (r"HARDWARE\DESCRIPTION\System\BIOS", r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let build = baca(win, "CurrentBuild");
+    let mut driver: Vec<String> = vec![];
+    for i in 0..16 {
+        let k = format!(r"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{i:04}");
+        let d = format!("{} {}", baca(&k, "DriverDesc"), baca(&k, "DriverVersion"));
+        if d.len() > 1 && !driver.contains(&d) {
+            driver.push(d);
+        }
+    }
+    format!(
+        "{} {}, Windows {} {} (build {build}), driver grafis: {}",
+        baca(bios, "SystemManufacturer"),
+        baca(bios, "SystemProductName"),
+        if build.parse::<u32>().is_ok_and(|b| b >= 22000) { "11" } else { "10" },
+        baca(win, "DisplayVersion"),
+        if driver.is_empty() { "tidak diketahui".into() } else { driver.join(", ") }
+    )
+}
+
 // ---------- Folder ----------
 
 pub fn data_dir() -> PathBuf {
@@ -129,6 +172,12 @@ pub fn browse(url: &str) -> Result<()> {
 }
 pub fn news() -> Vec<News> {
     vec![]
+}
+/// Minta isi papan klip, hanya setelah pengguna menekan Tempel. Di Windows isinya datang sesaat
+/// kemudian sebagai `Event::Paste`.
+pub fn papan_klip(ctx: &eframe::egui::Context) -> Result<Option<String>> {
+    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::RequestPaste);
+    Ok(None)
 }
 pub fn microphone() -> bool {
     true

@@ -1,6 +1,9 @@
 package id.cancut.app;
 
 import android.Manifest;
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.app.NativeActivity;
 import android.app.PendingIntent;
 import android.content.ClipData;
@@ -44,6 +47,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Toast;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -52,6 +56,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -71,19 +76,33 @@ public class Utama extends NativeActivity {
     /** Kirim kabar ke Rust. */
     static native void kabar(String jenis, String isi);
 
+    /** Olah cara CanCut berhenti terakhir kali. Jawabannya pesan untuk pengguna; kosong = lanjut membuka CanCut. */
+    private static native String awal(String folder, String perangkat, String henti, byte[] jejak);
+
     static volatile Utama kini;
     /** Tempat tampil di galeri ke alamat sebenarnya. */
     private static final HashMap<String, Uri> hasil = new HashMap<>();
     private Papan papan;
     private boolean banyak;
     private String jenis = "media";
+    /** Tema CanCut sedang terang. */
+    private boolean terang;
+    /** Warna aksen untuk tema gelap dan terang, masing-masing "aksen tulisan" dalam ARGB heksadesimal. */
+    private String[] aksen = {"", ""};
 
     // ---------- Siklus hidup ----------
 
     @Override
     protected void onCreate(Bundle b) {
         kini = this;
+        // Sebelum super.onCreate, karena di sanalah mesin grafis dimulai.
+        String pesan = periksa();
         super.onCreate(b);
+        if (!pesan.isEmpty()) {
+            pulih(pesan);
+            finish();
+            return;
+        }
         papan = new Papan(this);
         addContentView(papan, new ViewGroup.LayoutParams(1, 1));
         View d = getWindow().getDecorView();
@@ -111,6 +130,53 @@ public class Utama extends NativeActivity {
             // Mesin Rust hanya bisa dimulai sekali per proses.
             Process.killProcess(Process.myPid());
         }
+    }
+
+    private String periksa() {
+        String p = Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + "), " + Build.SUPPORTED_ABIS[0] + ", chip " + Build.HARDWARE;
+        if (Build.VERSION.SDK_INT >= 31) {
+            p += " " + Build.SOC_MODEL;
+        }
+        ApplicationExitInfo h = null;
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                for (ApplicationExitInfo i : getSystemService(ActivityManager.class).getHistoricalProcessExitReasons(null, 0, 8)) {
+                    // Layar pemulihan berjalan di proses lain.
+                    if (getPackageName().equals(i.getProcessName())) {
+                        h = i;
+                        break;
+                    }
+                }
+            } catch (Exception e) {
+                // Tanpa keterangan ini, tanda dari CanCut sendiri yang dipakai.
+            }
+        }
+        return awal(getFilesDir().getPath(), p, h == null ? "" : h.getTimestamp() + " " + h.getReason() + " " + h.getStatus(), jejak(h));
+    }
+
+    /** Batas jejak crash yang dibaca. */
+    private static final int JEJAK = 8 << 20;
+
+    /** Jejak crash asli; disediakan Android 12 ke atas. */
+    private static byte[] jejak(ApplicationExitInfo h) {
+        if (Build.VERSION.SDK_INT >= 31 && h != null && h.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE) {
+            try (InputStream i = h.getTraceInputStream()) {
+                // InputStream.readNBytes(int) baru ada di Android 13.
+                ByteArrayOutputStream o = new ByteArrayOutputStream();
+                byte[] b = new byte[1 << 16];
+                for (int n; i != null && o.size() < JEJAK && (n = i.read(b, 0, Math.min(b.length, JEJAK - o.size()))) > 0;) {
+                    o.write(b, 0, n);
+                }
+                return o.toByteArray();
+            } catch (Exception e) {
+                return new byte[0];
+            }
+        }
+        return new byte[0];
+    }
+
+    private void pulih(String pesan) {
+        startActivity(new Intent(this, Pulih.class).putExtra("pesan", pesan));
     }
 
     // ---------- Pintu dari Rust ----------
@@ -145,11 +211,21 @@ public class Utama extends NativeActivity {
                 case "salin":
                     u.getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("CanCut", a));
                     return "";
+                case "tempel":
+                    // Hanya diminta setelah pengguna mengetuk Tempel.
+                    u.runOnUiThread(() -> u.papan.mulaiLagi());
+                    return u.papanKlip();
+                case "pulih":
+                    u.pulih(a);
+                    return "";
                 case "penuh":
                     u.runOnUiThread(() -> u.penuh(!a.isEmpty(), !b.isEmpty()));
                     return "";
                 case "tema":
                     u.runOnUiThread(() -> u.tema(!a.isEmpty()));
+                    return "";
+                case "aksen":
+                    u.runOnUiThread(() -> u.aksen = new String[] {a, b});
                     return "";
                 case "mikrofon":
                     if (u.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -187,23 +263,58 @@ public class Utama extends NativeActivity {
         }
     }
 
+    /** Teks di papan klip. Tidak disimpan dan tidak dicatat di mana pun. */
+    private String papanKlip() {
+        ClipData c = getSystemService(ClipboardManager.class).getPrimaryClip();
+        CharSequence t = c == null || c.getItemCount() == 0 ? null : c.getItemAt(0).getText();
+        return t == null || t.length() == 0 ? "!Tidak ada teks di papan klip" : " " + t;
+    }
+
     // ---------- Pilih file ----------
 
-    private static final int IZIN = 1, PILIH = 2, MIK = 3, PASANG = 4;
+    private static final int IZIN = 1, PILIH = 2, MIK = 3, PASANG = 4, GALERI = 5;
     private File menunggu;
 
     private void izinLaluPilih() {
-        String[] p = Build.VERSION.SDK_INT >= 33
-                ? new String[] {Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_AUDIO}
-                : new String[] {Manifest.permission.READ_EXTERNAL_STORAGE};
         SharedPreferences s = getSharedPreferences("aplikasi", MODE_PRIVATE);
-        if (!jenis.equals("*/*") && checkSelfPermission(p[0]) != PackageManager.PERMISSION_GRANTED && !s.getBoolean("izin-ditanya", false)) {
+        if (jenis.equals("*/*")) {
+            pilih();
+        } else if (!Galeri.boleh(this) && !s.getBoolean("izin-ditanya", false)) {
             // Dengan izin ini video dibaca langsung dari galeri; tanpa izin, file disalin dulu.
             s.edit().putBoolean("izin-ditanya", true).apply();
-            requestPermissions(p, IZIN);
+            List<String> p = new ArrayList<>(Arrays.asList(Galeri.izin()));
+            if (Build.VERSION.SDK_INT >= 33) {
+                p.add(Manifest.permission.READ_MEDIA_AUDIO);
+            }
+            requestPermissions(p.toArray(new String[0]), IZIN);
         } else {
-            pilih();
+            galeri();
         }
+    }
+
+    private void galeri() {
+        startActivityForResult(new Intent(this, Galeri.class).putExtra("jenis", jenis).putExtra("banyak", banyak).putExtra("terang", terang).putExtra("aksen", aksen[terang ? 1 : 0]), GALERI);
+    }
+
+    /** Pemilih foto milik Android 13 ke atas: tidak butuh izin, tetapi yang dipilih harus disalin. */
+    private void pilihTanpaIzin() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            Intent i = new Intent(MediaStore.ACTION_PICK_IMAGES);
+            if (!jenis.equals("media")) {
+                i.setType(jenis.equals("foto") ? "image/*" : "video/*");
+            }
+            if (banyak) {
+                i.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, Math.min(50, MediaStore.getPickImagesMaxLimit()));
+                i.putExtra("android.provider.extra.PICK_IMAGES_IN_ORDER", true);
+            }
+            try {
+                startActivityForResult(i, PILIH);
+                return;
+            } catch (Exception e) {
+                // HP tanpa pemilih foto: pakai pemilih file.
+            }
+        }
+        pilih();
     }
 
     private void pilih() {
@@ -211,6 +322,8 @@ public class Utama extends NativeActivity {
         i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, banyak);
         if (jenis.equals("media")) {
             i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"video/*", "image/*", "audio/*"});
+        } else if (jenis.equals("video")) {
+            i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"video/*", "audio/*", "image/gif"});
         } else if (jenis.equals("foto")) {
             i.setType("image/*");
         }
@@ -224,7 +337,8 @@ public class Utama extends NativeActivity {
     @Override
     public void onRequestPermissionsResult(int kode, String[] p, int[] r) {
         if (kode == IZIN) {
-            pilih();
+            // Ditolak pun galeri tetap dibuka: di sana ada cara lain untuk memilih.
+            galeri();
         } else if (kode == MIK) {
             kabar("mikrofon", r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED ? "1" : "0");
         }
@@ -247,12 +361,24 @@ public class Utama extends NativeActivity {
                 kabar("gagal", "Pembaruan belum dipasang karena CanCut belum diizinkan memasang aplikasi.");
             }
         }
-        if (kode != PILIH) {
+        if (kode != PILIH && kode != GALERI) {
             return;
         }
         List<Uri> v = new ArrayList<>();
         if (r == RESULT_OK && i != null) {
-            if (i.getClipData() != null) {
+            String lain = kode == GALERI ? i.getStringExtra("lain") : null;
+            if (lain != null) {
+                if (lain.equals("sistem")) {
+                    pilihTanpaIzin();
+                } else {
+                    pilih();
+                }
+                return;
+            }
+            List<Uri> dariGaleri = kode == GALERI ? i.getParcelableArrayListExtra("pilihan") : null;
+            if (dariGaleri != null) {
+                v.addAll(dariGaleri);
+            } else if (i.getClipData() != null) {
                 for (int k = 0; k < i.getClipData().getItemCount(); k++) {
                     v.add(i.getClipData().getItemAt(k).getUri());
                 }
@@ -276,7 +402,8 @@ public class Utama extends NativeActivity {
     /** Lokasi file yang bisa dibaca FFmpeg: aslinya bila boleh, kalau tidak salinannya. */
     private String ambil(Uri u) throws Exception {
         String asli = lokasi(u);
-        if (asli != null && !asli.contains("\n")) {
+        // Alamat ".transforms" milik pemilih foto hilang setelah HP dinyalakan ulang, jadi isinya harus disalin.
+        if (asli != null && !asli.contains("\n") && !asli.contains("/.transforms/")) {
             try (FileInputStream f = new FileInputStream(asli)) {
                 if (f.read() >= 0) {
                     return asli;
@@ -473,7 +600,13 @@ public class Utama extends NativeActivity {
     }
 
     private void tema(boolean terang) {
-        View d = getWindow().getDecorView();
+        this.terang = terang;
+        warnaBilah(this, terang);
+    }
+
+    /** Ikon bilah sistem gelap di atas latar terang, dan sebaliknya. */
+    static void warnaBilah(Activity a, boolean terang) {
+        View d = a.getWindow().getDecorView();
         if (Build.VERSION.SDK_INT >= 30) {
             int m = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             if (d.getWindowInsetsController() != null) {
@@ -515,6 +648,12 @@ public class Utama extends NativeActivity {
                 m.hideSoftInputFromWindow(getWindowToken(), 0);
                 bisa(false);
             }
+        }
+
+        /** Teks masuk tanpa lewat papan ketik, jadi catatannya dikosongkan supaya hapus tetap tepat. */
+        void mulaiLagi() {
+            lalu = "";
+            getContext().getSystemService(InputMethodManager.class).restartInput(this);
         }
 
         @Override
@@ -566,6 +705,20 @@ public class Utama extends NativeActivity {
                 @Override
                 public boolean setComposingText(CharSequence t, int k) {
                     return kirim(super.setComposingText(t, k));
+                }
+
+                @Override
+                public boolean performContextMenuAction(int id) {
+                    if (id != android.R.id.paste && id != android.R.id.pasteAsPlainText) {
+                        return super.performContextMenuAction(id);
+                    }
+                    Utama u = kini;
+                    String t = u == null ? "!" : u.papanKlip();
+                    if (!t.startsWith("!")) {
+                        kabar("tempel", t.substring(1));
+                        mulaiLagi();
+                    }
+                    return true;
                 }
 
                 @Override

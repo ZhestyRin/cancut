@@ -3,7 +3,7 @@
 use super::{News, VoiceInfo};
 use anyhow::{Context, Result, bail};
 use eframe::egui;
-use jni::objects::{JClass, JString};
+use jni::objects::{JByteArray, JClass, JString};
 use jni::refs::Global;
 use jni::{Env, JavaVM, jni_sig, jni_str, native_method};
 use std::fs::File;
@@ -11,6 +11,7 @@ use std::io::Read;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use winit::platform::android::activity::AndroidApp;
 
@@ -50,6 +51,50 @@ fn minta(perintah: &str, a: &str, b: &str) -> Result<String> {
         Some(e) => bail!("{e}"),
         None => Ok(r),
     }
+}
+
+/// Pesan tentang crash sebelumnya sedang ditampilkan, jadi grafis tidak dimulai di proses ini.
+static TUNDA: AtomicBool = AtomicBool::new(false);
+const _: jni::NativeMethod = native_method! {
+    java_type = "id.cancut.app.Utama",
+    static extern fn awal(folder: JString, perangkat: JString, henti: JString, jejak: jbyte[]) -> JString,
+    fn = awal,
+};
+/// Dipanggil Java sebelum jendela dibuat. Jawabannya pesan untuk pengguna; kosong = lanjut membuka CanCut.
+fn awal<'l>(env: &mut Env<'l>, _: JClass<'l>, folder: JString<'l>, perangkat: JString<'l>, henti: JString<'l>, jejak: JByteArray<'l>) -> Result<JString<'l>, jni::errors::Error> {
+    let b = env.convert_byte_array(&jejak)?;
+    let t = periksa(Path::new(&folder.to_string()), &perangkat.to_string(), &henti.to_string(), &b);
+    TUNDA.store(!t.is_empty(), Ordering::Relaxed);
+    JString::from_str(env, t)
+}
+/// Keluarga driver grafis HP ini (mis. "powervr"), dibaca tanpa membuka drivernya.
+fn driver() -> String {
+    let mut b = [0u8; libc::PROP_VALUE_MAX as usize];
+    let n = unsafe { libc::__system_property_get(c"ro.hardware.egl".as_ptr(), b.as_mut_ptr().cast()) };
+    if n > 0 { String::from_utf8_lossy(&b[..n as usize]).into() } else { "tidak diketahui".into() }
+}
+fn periksa(folder: &Path, perangkat: &str, henti: &str, jejak: &[u8]) -> String {
+    use crate::{catatan, grafis, jejak::ringkas};
+    std::panic::set_hook(Box::new(|i| log(&format!("panik: {i}"))));
+    catatan::pasang(folder);
+    catatan::perangkat(&format!("{perangkat}, driver grafis {}", driver()));
+    let Some(l) = grafis::buka(folder, env!("CARGO_PKG_VERSION"), grafis::Henti::baca(henti)) else { return String::new() };
+    if let Some(t) = ringkas(jejak) {
+        catatan::catat(&format!("tempat crash: {t}"));
+    }
+    if let Some(f) = &l.fitur {
+        return grafis::pesan_fitur(f);
+    }
+    match (l.saat_dibuka, l.kini) {
+        (true, Some(j)) => format!("CanCut tertutup saat dibuka. Kali berikutnya CanCut memakai {}.", j.label()),
+        (true, None) => "CanCut dihentikan saat dibuka, mungkin karena memori HP hampir habis. Tutup aplikasi lain, lalu buka lagi.".into(),
+        _ => "CanCut tertutup mendadak saat dipakai. Proyek Anda disimpan otomatis.".into(),
+    }
+}
+
+/// Di Android GPU dibaca dari Vulkan, lihat `compositor`.
+pub fn kartu_grafis() -> Vec<(u32, String)> {
+    vec![]
 }
 
 /// Dipanggil sekali sebelum editor dibuka.
@@ -192,7 +237,7 @@ pub fn font(name: &str) -> &str {
 
 /// `None`: hasilnya menyusul sebagai `News::Picked`.
 pub fn pick(_: &str, _: &str, ext: &[&str], many: bool) -> Option<Vec<PathBuf>> {
-    let kind = if ext.contains(&"mp4") { "media" } else if ext.contains(&"png") { "foto" } else { "*/*" };
+    let kind = if ext.contains(&"mp4") { if ext.contains(&"png") { "media" } else { "video" } } else if ext.contains(&"png") { "foto" } else { "*/*" };
     if let Err(e) = minta("pilih", kind, if many { "banyak" } else { "" }) {
         KABAR.lock().unwrap().push(("gagal".into(), format!("{e:#}")));
     }
@@ -223,6 +268,11 @@ pub fn share(p: &str, app: &str) {
 /// Buka alamat di browser pengguna.
 pub fn browse(url: &str) -> Result<()> {
     minta("jelajah", url, "").map(|_| ())
+}
+/// Isi papan klip, hanya setelah pengguna menekan Tempel.
+pub fn papan_klip(_: &egui::Context) -> Result<Option<String>> {
+    // Java mengawali isinya dengan satu spasi, supaya tidak tertukar dengan tanda galat.
+    minta("tempel", "", "").map(|t| Some(t[1..].to_string()))
 }
 pub fn news() -> Vec<News> {
     let mut k = KABAR.lock().unwrap();
@@ -255,6 +305,11 @@ pub fn busy(on: bool) {
 pub fn light_bars(on: bool) {
     let _ = minta("tema", if on { "1" } else { "" }, "");
 }
+/// Warna aksen dan tulisan di atasnya (ARGB) untuk layar galeri: tema gelap, lalu terang.
+pub fn aksen(warna: [[u32; 2]; 2]) {
+    let [g, t] = warna.map(|w| format!("{:08X} {:08X}", w[0], w[1]));
+    let _ = minta("aksen", &g, &t);
+}
 /// Layar penuh: sembunyikan bilah sistem, dan miringkan layar untuk video mendatar.
 pub fn fullscreen(on: bool, wide: bool) {
     let _ = minta("penuh", if on { "1" } else { "" }, if on && wide { "1" } else { "" });
@@ -269,13 +324,14 @@ pub fn leave() {
 pub struct Keyboard {
     shown: bool,
     edges: [f32; 4],
+    pub tempel: crate::ui::tempel::Tempel,
 }
 impl Keyboard {
     /// Masukkan ketikan dan ukuran tepi layar ke masukan egui.
     pub fn feed(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let events: Vec<(String, String)> = {
             let mut k = KABAR.lock().unwrap();
-            let (a, b) = std::mem::take(&mut *k).into_iter().partition(|x| matches!(x.0.as_str(), "ketik" | "hapus" | "masuk" | "tepi"));
+            let (a, b) = std::mem::take(&mut *k).into_iter().partition(|x| matches!(x.0.as_str(), "ketik" | "hapus" | "masuk" | "tempel" | "tepi"));
             *k = b;
             a
         };
@@ -285,6 +341,8 @@ impl Keyboard {
                 "ketik" => raw.events.push(egui::Event::Text(s)),
                 "hapus" => (0..s.parse().unwrap_or(0)).for_each(|_| raw.events.extend(key(egui::Key::Backspace))),
                 "masuk" => raw.events.extend(key(egui::Key::Enter)),
+                // Perintah tempel dari papan ketik HP.
+                "tempel" => raw.events.push(egui::Event::Paste(s)),
                 _ => {
                     let v: Vec<f32> = s.split(',').filter_map(|v| v.parse().ok()).collect();
                     if let Ok(v) = v.try_into() {
@@ -292,6 +350,14 @@ impl Keyboard {
                     }
                 }
             }
+        }
+        let mut gagal = None;
+        self.tempel.saring(raw, || {
+            // Java memberi awalan satu spasi, supaya teks yang diawali "!" tidak dikira pesan kesalahan.
+            minta("tempel", "", "").map(|t| t[1..].to_string()).map_err(|e| gagal = Some(format!("{e:#}"))).ok()
+        });
+        if let Some(e) = gagal {
+            KABAR.lock().unwrap().push(("gagal".into(), e));
         }
         let k = ctx.pixels_per_point();
         let [l, t, r, b] = self.edges.map(|v| v / k);
@@ -363,16 +429,31 @@ pub fn install_on_exit(_: &Path) -> Result<()> {
 
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
-    std::panic::set_hook(Box::new(|i| log(&format!("panik: {i}"))));
-    let r = start(&app).and_then(|_| {
-        let native = eframe::NativeOptions { android_app: Some(app), ..Default::default() };
-        let o = crate::ui::Options::default();
-        eframe::run_native("CanCut", native, Box::new(|cc| Ok(Box::new(crate::ui::App::new(cc, o)?)))).map_err(|e| anyhow::anyhow!("{e}"))
-    });
-    if let Err(e) = r {
-        log(&format!("{e:#}"));
-        let _ = minta("gagal", &format!("CanCut tidak bisa dibuka.\n{e:#}"), "");
+    if TUNDA.load(Ordering::Relaxed) {
+        return;
     }
+    let buka = || start(&app).and_then(|_| {
+        let mut native = eframe::NativeOptions { android_app: Some(app.clone()), ..Default::default() };
+        crate::compositor::fit_window(&mut native);
+        let o = crate::ui::Options::default();
+        eframe::run_native("CanCut", native, Box::new(|cc| Ok(Box::new(crate::ui::App::new(cc, o)?)))).map_err(|e| {
+            // Galat dari persiapan CanCut sendiri bisa menyebut nama file proyek.
+            let why = if matches!(e, eframe::Error::AppCreation(_)) { "persiapan gagal, rincian tidak dicatat".into() } else { crate::catatan::bersih(&e.to_string()) };
+            crate::catatan::catat(&format!("tidak bisa dibuka: {why}"));
+            anyhow::anyhow!("{e}")
+        })
+    });
+    let kata = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(buka)) {
+        Ok(Ok(())) => return crate::grafis::selesai(),
+        Ok(Err(e)) => {
+            log(&format!("{e:#}"));
+            format!("CanCut tidak bisa dibuka.\n{e:#}")
+        }
+        Err(_) => "CanCut berhenti karena galat di dalam program. Proyek Anda disimpan otomatis.".into(),
+    };
+    let lanjut = crate::grafis::berhenti().unwrap_or_default();
+    // Jendela ini segera ditutup, jadi pesannya tampil di layar pemulihan.
+    let _ = minta("pulih", &(kata + &lanjut), "");
 }
 pub fn log(s: &str) {
     if let Ok(s) = std::ffi::CString::new(s.replace('\0', " ")) {

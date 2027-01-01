@@ -11,6 +11,11 @@ pub const NAMA: &str = "Linux";
 pub const PERANGKAT: &str = "komputer";
 pub const IZIN_MIK: &str = "Periksa izin mikrofon di pengaturan sistem.";
 
+/// Di Linux GPU dibaca dari Vulkan/OpenGL lewat `compositor`.
+pub fn kartu_grafis() -> Vec<(u32, String)> {
+    vec![]
+}
+
 // ---------- Proses dan file ----------
 
 pub fn read_at(f: &File, b: &mut [u8], at: u64) -> std::io::Result<usize> {
@@ -54,6 +59,9 @@ pub fn free_bytes(dir: &Path) -> Option<u64> {
     let p = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
     (unsafe { libc::statvfs(p.as_ptr(), &mut s) } == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
+}
+pub fn perangkat() -> String {
+    "Linux".into()
 }
 
 // ---------- Folder ----------
@@ -146,6 +154,10 @@ pub fn browse(url: &str) -> Result<()> {
 }
 pub fn news() -> Vec<News> {
     vec![]
+}
+pub fn papan_klip(ctx: &eframe::egui::Context) -> Result<Option<String>> {
+    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::RequestPaste);
+    Ok(None)
 }
 pub fn microphone() -> bool {
     true

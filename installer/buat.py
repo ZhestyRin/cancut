@@ -4,12 +4,17 @@ import hashlib, os, re, subprocess, sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(root / "alat"))
+import crt
+
 nsis = Path(sys.argv[1]).resolve() / "makensis.exe"
 versi = re.search(r'^version = "(.+?)"', (root / "Cargo.toml").read_text(encoding="utf8"), re.M)[1]
 subprocess.run([sys.executable, root / "alat/lisensi.py"], check=True)
 # Lokasi folder pembuat tidak ikut tertanam di program yang dibagikan.
 home = os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo")
 flags = [f"--remap-path-prefix={Path.home()}=~", f"--remap-path-prefix={home}=cargo", f"--remap-path-prefix={root}=cancut"]
+# Pustaka Visual C++ digabung ke dalam exe: komputer pengguna belum tentu punya VCRUNTIME140.dll.
+flags.append("-Ctarget-feature=+crt-static")
 env = {**os.environ, "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags)}
 subprocess.run(["cargo", "build", "--release", "--bin", "cancut"], cwd=root, env=env, check=True)
 # Pustaka C tetap menanam lokasi kompilasi; nama akun pembuat diganti huruf x sama panjang.
@@ -20,15 +25,20 @@ nama = "\\Users\\" + Path.home().name
 for enc in ("utf-8", "utf-16le"):
     data = data.replace(nama.encode(enc), ("\\Users\\" + "x" * len(Path.home().name)).encode(enc))
 exe.write_bytes(data)
+crt.periksa_mandiri(exe)
+# whisper dibuat pihak lain dan tetap membutuhkannya, jadi pustakanya ikut di folder yang sama.
+pustaka = root / "target/paket/crt"
+tambahan = crt.sertakan(root / "vendor/whisper", pustaka)
 # Kunci tanda tangan pembaruan harus berpasangan dengan yang tertanam di program.
 rahasia = root / "rahasia/kunci-rilis.txt"
 baris = [f'Delete "$INSTDIR\\{d}\\{f.name}"' for d in ("ffmpeg", "whisper") for f in sorted((root / "vendor" / d).iterdir())]
 baris += [f'Delete "$INSTDIR\\models\\{m}"' for m in ("modnet.onnx", "yunet.onnx", "wajah.onnx")]
+baris += [f'Delete "$INSTDIR\\whisper\\{n}"' for n in tambahan]
 daftar = root / "target/hapus.nsh"
 daftar.write_text("\n".join(baris) + "\n", encoding="utf8")
 out = root / "dist" / f"CanCut-Setup-{versi}.exe"
 out.parent.mkdir(exist_ok=True)
-r = subprocess.run([nsis, "/V2", "/INPUTCHARSET", "UTF8", f"/DVERSI={versi}", f"/DAKAR={root}", f"/DEXE={exe}", f"/DDAFTAR={daftar}", f"/DHASIL={out}", root / "installer/cancut.nsi"])
+r = subprocess.run([nsis, "/V2", "/INPUTCHARSET", "UTF8", f"/DVERSI={versi}", f"/DAKAR={root}", f"/DEXE={exe}", f"/DCRT={pustaka}", f"/DDAFTAR={daftar}", f"/DHASIL={out}", root / "installer/cancut.nsi"])
 if r.returncode:
     sys.exit(r.returncode)
 if "--tanpa-daftar" in sys.argv:

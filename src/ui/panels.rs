@@ -24,7 +24,7 @@ pub(super) const TABS: [(Tab, &str, &str); 10] = [
 /// Letak "Rekam suara" di tab Audio dan "Cari" di tab Subtitle.
 pub(super) const AUDIO_RECORD: usize = 5;
 pub(super) const FIND: usize = 8;
-const FX_GROUPS: [(&str, &[FxKind]); 13] = {
+pub(super) const FX_GROUPS: [(&str, &[FxKind]); 13] = {
     use FxKind::*;
     [
         ("Semua", FxKind::ALL),
@@ -197,7 +197,7 @@ impl App {
             self.card_grid(ui, v, on)
         });
         if let Some(k) = hit.inner {
-            self.apply_card(k, sel, self.playhead);
+            self.apply_card(k, sel, self.titik_isi());
         }
     }
 
@@ -206,6 +206,9 @@ impl App {
         if !self.effects_ready() {
             ui.label(RichText::new("Menyiapkan contoh efek…").color(pal(ui.ctx()).dim).small());
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        if self.preview.as_ref().is_some_and(|p| p.hemat()) {
+            ui.label(RichText::new("Contoh efek tampil setelah efeknya dipakai").color(pal(ui.ctx()).dim).small());
         }
         let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(format!("{} Cari", ic::MAGNIFYING_GLASS)).desired_width(ui.available_width() - 8.0));
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Cari"));
@@ -256,7 +259,7 @@ impl App {
         }
         ui.label(RichText::new("Lapisan penyesuaian mengubah warna semua gambar di bawahnya, selama lapisan itu terlihat di timeline.").color(c.dim));
         if wide(ui, true, "Tambah lapisan penyesuaian") {
-            let v = self.run(Command::AddAdjustment { start: secs(self.playhead), duration: 5.0, set: Default::default() });
+            let v = self.run(Command::AddAdjustment { start: secs(self.titik_isi()), duration: 5.0, set: Default::default() });
             self.selection = v.and_then(|v| v["clip"].as_u64()).into_iter().collect();
             self.side = super::Side::Color;
         }
@@ -272,7 +275,7 @@ impl App {
         let set = ClipPatch { lut: Some(Some(Lut { path: f.to_string_lossy().into_owned(), amount: 1.0 })), ..Default::default() };
         match clip {
             Some(clip) => self.run(Command::SetClip { clip, set }),
-            None => self.run(Command::AddAdjustment { start: secs(self.playhead), duration: 5.0, set: Box::new(set) }),
+            None => self.run(Command::AddAdjustment { start: secs(self.titik_isi()), duration: 5.0, set: Box::new(set) }),
         };
     }
 
@@ -285,18 +288,7 @@ impl App {
             3 => self.sound_online(ui),
             5 => self.record_tab(ui),
             7 => self.copyright(ui),
-            4 => {
-                ui.label(RichText::new(format!("Dibacakan oleh suara {} di {} ini.", crate::sistem::NAMA, crate::sistem::PERANGKAT)).color(c.dim).small());
-                let r = ui.add(egui::TextEdit::multiline(&mut self.speech.text).desired_rows(4).desired_width(f32::INFINITY).hint_text("Tulis kalimat yang dibacakan"));
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Kalimat yang dibacakan"));
-                let ok = self.voice_picker(ui);
-                if wide(ui, ok && !self.speech.text.trim().is_empty(), "Buat suara") {
-                    self.speak(vec![(self.playhead, None, self.speech.text.clone())]);
-                }
-                if !self.subtitles().is_empty() && ui.add_enabled(ok, egui::Button::new("Bacakan semua subtitle")).clicked() {
-                    self.speak_subtitles();
-                }
-            }
+            4 => self.tab_bicara(ui),
             _ => {
                 ui.label(RichText::new("Cari ketukan musik, lalu potong video mengikuti ketukannya. Penanda juga bisa dipasang sendiri dengan tombol M.").color(c.dim));
                 let music = self.selection.iter().copied().find(|id| self.p.clip(*id).and_then(|c| c.media_id()).and_then(|m| self.p.media(m)).is_some_and(|m| m.has_audio)).or_else(|| self.p.tracks.iter().filter(|t| t.kind == TrackKind::Audio).flat_map(|t| &t.clips).next().map(|c| c.id));
@@ -329,10 +321,10 @@ impl App {
     pub(crate) fn main_track(&self) -> Option<u64> {
         self.p.tracks.iter().find(|t| t.kind == TrackKind::Video).map(|t| t.id)
     }
-    pub(crate) fn speak_subtitles(&mut self) {
+    /// Baris subtitle untuk dibacakan: (mulai, ruang sampai baris berikutnya, teks).
+    pub(super) fn baris_ucapan(&self) -> Vec<(Ticks, Option<Ticks>, String)> {
         let v = self.subtitles();
-        let items = v.iter().enumerate().map(|(i, s)| (s.1, v.get(i + 1).map(|n| n.1 - s.1), s.3.clone())).filter(|x| !x.2.trim().is_empty()).collect();
-        self.speak(items);
+        v.iter().enumerate().map(|(i, s)| (s.1, v.get(i + 1).map(|n| n.1 - s.1), s.3.clone())).filter(|x| !x.2.trim().is_empty()).collect()
     }
 
     fn media_tab(&mut self, ui: &mut egui::Ui, sub: usize) {
@@ -654,7 +646,8 @@ impl App {
                 if self.speech.voice.is_empty() {
                     self.speech.voice = self.speech.voices.as_ref().and_then(|v| v.first()).map(|v| v.id.clone()).unwrap_or_default();
                 }
-                self.speak_subtitles();
+                let v = self.baris_ucapan();
+                self.speak(v);
             }
         });
         self.caption_files(ui);
@@ -725,7 +718,7 @@ impl App {
     }
 }
 
-fn filter_groups() -> Vec<&'static str> {
+pub(super) fn filter_groups() -> Vec<&'static str> {
     let mut v = vec!["Semua"];
     for r in &FILTERS {
         if !v.contains(&r.group) {

@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 //! CanCut. Tanpa argumen: membuka editor. Dengan argumen: beberapa perintah baris perintah.
 use cancut::export::{Codec, Engine, Progress, Settings, recommended_kbps};
-use cancut::{media, store};
+use cancut::{grafis, media, store};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -42,6 +42,7 @@ fn cli(a: &[String]) -> anyhow::Result<()> {
             for p in cancut::llm::Provider::ALL {
                 cancut::secrets::delete(p.id())?;
             }
+            cancut::gemini::hapus_kunci()?;
             cancut::akun::Account::new().forget()?;
             println!("Semua API key dan login Google CanCut dihapus dari Windows Credential Manager");
         }
@@ -87,8 +88,35 @@ fn cli(a: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Tampilkan pesan tentang CanCut yang berhenti, beserta tempat lognya.
+fn tell(text: &str) {
+    let text = format!("{text}\n\nLog: {}\nLog ini hanya ada di komputer ini.", cancut::catatan::berkas(&store::data_dir()).display());
+    #[cfg(windows)]
+    rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("CanCut").set_description(&text).show();
+    eprintln!("Galat: {text}");
+}
+fn stopped(text: &str) -> ExitCode {
+    tell(&format!("{text}{}", grafis::berhenti().unwrap_or_default()));
+    ExitCode::FAILURE
+}
+
+/// Tipe komputer ikut dicatat bila CanCut gagal.
+fn kenali() {
+    #[cfg(windows)]
+    cancut::catatan::perangkat(&cancut::sistem::perangkat());
+}
+
 fn main() -> ExitCode {
     let a: Vec<String> = std::env::args().skip(1).collect();
+    // Dijalankan CanCut yang baru saja crash; lihat `catatan::pasang_pelapor`.
+    if a.first().is_some_and(|x| x == "--laporan-crash") {
+        cancut::catatan::pasang(&store::data_dir());
+        kenali();
+        let t = grafis::pesan_crash(&store::data_dir());
+        tell(&format!("{t}\n\nKode: 0x{}", a.get(1).map_or("?", |s| s)));
+        return ExitCode::FAILURE;
+    }
+    cancut::catatan::pasang(&store::data_dir());
     let is_cli = a.first().is_some_and(|x| ["--help", "-h", "--version", "-V", "info", "encoder", "ekspor", "hapus-kunci"].contains(&x.as_str()));
     if is_cli {
         // Program jendela tidak punya konsol; tumpangi konsol pemanggil bila ada.
@@ -108,14 +136,32 @@ fn main() -> ExitCode {
         eprintln!("Opsi tidak dikenal: {x}\n\n{HELP}");
         return ExitCode::from(2);
     }
+    kenali();
+    #[cfg(windows)]
+    if let Ok(e) = std::env::current_exe() {
+        cancut::catatan::pasang_pelapor(&format!("\"{}\" --laporan-crash", e.display()));
+    }
+    if let Some(l) = grafis::buka(&store::data_dir(), env!("CARGO_PKG_VERSION"), None) {
+        tell(&match (l.fitur, l.kini) {
+            (Some(f), _) => grafis::pesan_fitur(&f),
+            (_, Some(grafis::Jalur::Biasa)) => "Terakhir kali CanCut tertutup sebelum sempat tampil.\n\nKali ini cara menggambarnya dipilih otomatis.".into(),
+            (_, Some(j)) => format!("Terakhir kali CanCut tertutup sebelum sempat tampil.\n\nKali ini CanCut hanya memakai {}.", j.label()),
+            _ => "Terakhir kali CanCut tertutup sebelum sempat tampil, dan cara cadangannya juga gagal.\n\nCanCut kembali memakai cara biasa. Bila masih tertutup, perbarui driver kartu grafis.".into(),
+        });
+    }
     let o = cancut::ui::Options { open: a.into_iter().map(PathBuf::from).collect(), ..Default::default() };
-    match cancut::ui::launch(o) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            #[cfg(windows)]
-            rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("CanCut").set_description(format!("CanCut tidak bisa dibuka.\n{e}")).show();
-            eprintln!("Galat: {e}");
-            ExitCode::FAILURE
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cancut::ui::launch(o))) {
+        Ok(Ok(())) => {
+            grafis::selesai();
+            ExitCode::SUCCESS
         }
+        Ok(Err(e)) => {
+            // Galat dari persiapan CanCut sendiri bisa menyebut nama file proyek; galat lainnya soal jendela dan kartu grafis.
+            let why = if matches!(e, eframe::Error::AppCreation(_)) { "persiapan gagal, rincian tidak dicatat".into() } else { cancut::catatan::bersih(&e.to_string()) };
+            cancut::catatan::catat(&format!("tidak bisa dibuka: {why}"));
+            stopped(&format!("CanCut tidak bisa dibuka.\n{e}\n\nCoba mulai ulang komputer dan perbarui driver kartu grafis."))
+        }
+        // Rinciannya sudah dicatat saat panik terjadi.
+        Err(_) => stopped("CanCut berhenti mendadak karena galat di dalam program.\n\nProyek disimpan otomatis. Buka CanCut lagi untuk melanjutkan."),
     }
 }

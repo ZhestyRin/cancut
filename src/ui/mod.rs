@@ -1,6 +1,7 @@
 //! Tampilan CanCut.
 mod agent_panel;
 mod awal;
+mod bicara;
 mod cards;
 mod cloud;
 mod dialogs;
@@ -8,7 +9,11 @@ mod gaya;
 mod home;
 mod inspector;
 mod jobs;
+#[cfg(windows)]
+mod kirim;
 mod konversi;
+mod kunci;
+mod kursor;
 mod naskah;
 mod panels;
 mod pohon;
@@ -16,8 +21,11 @@ mod ponsel;
 mod preview;
 mod rasio;
 mod rias;
+pub mod skop;
 mod suara;
+pub mod tempel;
 pub mod theme;
+mod warna;
 mod timeline;
 mod updates;
 pub use awal::Start;
@@ -137,11 +145,15 @@ pub(crate) enum Msg {
     Relink(u64, Result<Media, String>),
     Tracked(u64, Goal, Result<Vec<TrackSample>, String>),
     Models(Result<Vec<String>, String>),
+    /// Hasil pemeriksaan proyek, dan revisi timeline yang diperiksa.
+    Masalah(u64, u64, Vec<crate::periksa::Masalah>),
     Prices,
     Derived { clip: u64, kind: crate::derive::Kind, origin: jobs::Origin, r: Result<Media, String> },
     Frozen { clip: u64, at: Ticks, r: Result<Media, String> },
     Reframed { clip: u64, origin: jobs::Origin, r: Result<Vec<(Ticks, f32, f32)>, String> },
     Spoken(Result<Vec<(Ticks, Media)>, String>),
+    /// Kunci suara Gemini selesai diperiksa dan disimpan.
+    KunciSuara(Result<(), String>),
     Translated(Result<Vec<(u64, String)>, String>),
     Still(Result<(), String>),
     Login(bool),
@@ -162,6 +174,10 @@ pub(crate) enum Msg {
     Hits(Result<(Vec<crate::pustaka::Hit>, u64), String>),
     Rights(Result<Vec<(String, crate::pustaka::Rights, String)>, String>),
     Lyrics(u64, Result<Vec<(Ticks, Ticks, String)>, String>),
+    /// Subtitle dari dalam video: (proyek, media, hasil).
+    Dalam(u64, u64, Result<naskah::Dalam, String>),
+    /// MKV yang baru diimpor membawa sekian subtitle teks.
+    AdaSubtitle(u64, usize),
     /// Media dari tombol + dan Overlay di HP.
     Placed(u64, bool, Result<Vec<Media>, String>),
 }
@@ -179,11 +195,15 @@ pub struct App {
     pub editor: Arc<Mutex<Editor>>,
     /// Potret proyek untuk frame ini.
     pub p: Arc<Project>,
+    /// Yang diputar dan ditampilkan: `p`, ditambah outro bila pengguna menyalakannya.
+    pub(crate) tayang: Arc<Project>,
     pub in_project: bool,
     entries: Vec<Entry>,
     seen_revision: u64,
     mix_state: (u64, u64),
     pub(crate) player: Player,
+    /// Galat suara yang sudah diberitahukan.
+    galat_suara: Option<String>,
     mixer: Arc<Mixer>,
     pub playhead: Ticks,
     pub selection: Vec<u64>,
@@ -205,7 +225,9 @@ pub struct App {
     pub agent: Arc<Agent>,
     pub(crate) agent_ui: agent_panel::AgentUi,
     pub export: dialogs::ExportUi,
-    pub(crate) show_settings: bool,
+    #[cfg(windows)]
+    pub capcut: kirim::State,
+    pub show_settings: bool,
     pub(crate) show_licenses: bool,
     crashed: Vec<String>,
     pub(crate) families: Vec<String>,
@@ -244,8 +266,10 @@ pub struct App {
     sound: bool,
     pub(crate) rias: rias::State,
     pub(crate) sounds: suara::Sounds,
+    pub(crate) bicara: bicara::Bicara,
     pub(crate) prompter: suara::Prompter,
     pub(crate) naskah: naskah::State,
+    pub(crate) warna: warna::State,
     pub(crate) konversi: konversi::State,
     /// Klip yang diketuk menambah pilihan, bukan menggantinya (HP).
     pub(crate) multi: bool,
@@ -253,10 +277,14 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, o: Options) -> anyhow::Result<App> {
+        if let Some(r) = &cc.wgpu_render_state {
+            crate::grafis::awasi(&r.device, Default::default());
+        }
         theme::setup(&cc.egui_ctx);
         let store = Store::new(o.data.clone())?;
         let settings = store.settings();
         theme::apply(&cc.egui_ctx, &settings.theme);
+        theme::pasang_aksen(&cc.egui_ctx, &settings.aksen);
         let lib = Library::new(o.cache)?;
         let ctx = cc.egui_ctx.clone();
         *lib.notify.write().unwrap() = Some(Box::new(move || ctx.request_repaint()));
@@ -269,11 +297,14 @@ impl App {
         let families = preview.as_mut().map(|p| p.families()).unwrap_or_default();
         let first = editor.lock().unwrap().snapshot();
         let mut app = App {
+            tayang: first.clone(),
             p: first,
             agent: Agent::new(editor.clone(), lib.clone()),
             entries: store.list(),
             agent_ui: agent_panel::AgentUi::new(&settings),
             export: Default::default(),
+            #[cfg(windows)]
+            capcut: kirim::State::baru(),
             store,
             settings,
             lib,
@@ -282,6 +313,7 @@ impl App {
             seen_revision: 0,
             mix_state: (u64::MAX, 0),
             player: Player::new(o.sound),
+            galat_suara: None,
             mixer: Default::default(),
             playhead: 0,
             selection: vec![],
@@ -329,8 +361,10 @@ impl App {
             sound: o.sound,
             rias: Default::default(),
             sounds: Default::default(),
+            bicara: Default::default(),
             prompter: Default::default(),
             naskah: Default::default(),
+            warna: Default::default(),
             konversi: Default::default(),
             multi: false,
             logo: {
@@ -359,13 +393,28 @@ impl App {
     pub(crate) fn fail(&mut self, t: impl Into<String>) {
         self.toast = Some(Toast { text: t.into(), error: true, until: Instant::now() + Duration::from_secs(8) });
     }
+    /// Ganti potret proyek, beserta versi yang diputar.
+    fn pasang(&mut self, p: Arc<Project>) {
+        if !Arc::ptr_eq(&self.p, &p) {
+            self.tayang = crate::outro::tambah(&p, &self.lib).map_or_else(|| p.clone(), Arc::new);
+            self.p = p;
+        }
+    }
+    fn pasang_proyek(&mut self) {
+        let p = self.editor.lock().unwrap().snapshot();
+        self.pasang(p);
+    }
+    /// Tempat menaruh isi baru: garis putar, tetapi tidak pernah di dalam outro.
+    pub(crate) fn titik_isi(&self) -> Ticks {
+        if self.p.outro.is_some() { self.playhead.min(self.p.duration()) } else { self.playhead }
+    }
     pub fn run(&mut self, c: Command) -> Option<Value> {
         self.run_merged(c, None)
     }
     pub(crate) fn run_merged(&mut self, c: Command, key: Option<String>) -> Option<Value> {
         let sv = LibServices(self.lib.clone());
         let r = self.editor.lock().unwrap().apply_merged(&c, &sv, key);
-        self.p = self.editor.lock().unwrap().snapshot();
+        self.pasang_proyek();
         match r {
             Ok(v) => Some(v),
             Err(e) => {
@@ -382,23 +431,11 @@ impl App {
         let Some(c) = self.p.clip(clip) else { return };
         let key = Some(format!("{clip}-{group}"));
         if c.keys.contains_key(&prop) {
-            self.run_merged(Command::SetKeyframe { clip, prop, at: secs(self.playhead), value: v, ease: ease_at(c, prop, self.playhead) }, key);
+            let (ease, bezier) = gerak_di(c, prop, self.playhead);
+            self.run_merged(Command::SetKeyframe { clip, prop, at: secs(self.playhead), value: v, ease, bezier }, key);
             return;
         }
-        let mut s = ClipPatch::default();
-        match prop {
-            Prop::X => s.x = Some(v),
-            Prop::Y => s.y = Some(v),
-            Prop::Scale => s.scale = Some(v),
-            Prop::Rotation => s.rotation = Some(v),
-            Prop::Opacity => s.opacity = Some(v),
-            Prop::Volume => s.volume = Some(v),
-            _ => {
-                let mut k = c.color;
-                k.set(prop, v);
-                s.color = Some(k);
-            }
-        }
+        let s = kunci::dasar(c, &[(prop, v)]);
         self.run_merged(Command::SetClip { clip, set: s }, key);
     }
     pub(crate) fn seal(&self) {
@@ -428,10 +465,11 @@ impl App {
     /// Taruh media baru di ujung track utama, atau di atasnya sebagai overlay pada garis putar.
     fn place_media(&mut self, v: Vec<Media>, over: bool) {
         let key = Some(format!("tambah-{}", self.editor.lock().unwrap().revision));
-        let mut at = self.playhead;
+        let mut at = self.titik_isi();
         let mut last = None;
         for m in v {
             self.lib.asset(&m);
+            self.kabari_subtitle(&m);
             let seen = m.kind != MediaKind::Audio;
             let Some(id) = self.run_merged(Command::AddMedia { media: m }, key.clone()).and_then(|v| v["media"].as_u64()) else { break };
             let lift = over && seen;
@@ -527,7 +565,7 @@ impl App {
         }
     }
     pub fn seek(&mut self, t: Ticks) {
-        self.playhead = t.clamp(0, self.p.duration());
+        self.playhead = t.clamp(0, self.tayang.duration());
         if self.player.playing() {
             self.player.play(self.playhead);
         }
@@ -536,7 +574,7 @@ impl App {
         if self.player.playing() {
             self.player.pause();
         } else if self.p.duration() > 0 {
-            if self.playhead >= self.p.duration() - self.p.frame_ticks() {
+            if self.playhead >= self.tayang.duration() - self.p.frame_ticks() {
                 self.playhead = 0;
             }
             self.player.play(self.playhead);
@@ -588,16 +626,19 @@ impl App {
 
     pub fn import(&mut self, paths: Vec<PathBuf>) {
         let at = self.opened;
-        for p in paths {
-            self.importing += 1;
-            let tx = self.tx.clone();
-            let lib = self.lib.clone();
-            std::thread::spawn(move || {
-                let r = crate::media::probe(&p).map_err(|e| format!("{e:#}"));
-                let _ = tx.send(Msg::Media(at, r));
-                lib.ping();
-            });
-        }
+        self.importing += paths.len();
+        let (tx, lib) = (self.tx.clone(), self.lib.clone());
+        std::thread::spawn(move || {
+            // Dibaca bersamaan, tetapi masuk menurut urutan pilihan pengguna.
+            // Dibatasi, karena dari galeri bisa datang ratusan file sekaligus.
+            for few in paths.chunks(8) {
+                let v: Vec<_> = few.iter().cloned().map(|p| std::thread::spawn(move || crate::media::probe(&p).map_err(|e| format!("{e:#}")))).collect();
+                for r in v {
+                    let _ = tx.send(Msg::Media(at, r.join().unwrap_or_else(|_| Err("File ini tidak bisa dibaca".into()))));
+                    lib.ping();
+                }
+            }
+        });
     }
     pub(crate) fn pick_files(&mut self) {
         self.ask(Want::Media);
@@ -679,6 +720,7 @@ impl App {
     pub(crate) fn open(&mut self, p: Project) {
         self.player.pause();
         self.opened += 1;
+        self.naskah.lupakan_video();
         self.importing = 0;
         self.starting = None;
         for m in &p.media {
@@ -688,7 +730,7 @@ impl App {
             self.fail(format!("Penanda sesi gagal dibuat: {e:#}"));
         }
         *self.editor.lock().unwrap() = Editor::new(p);
-        self.p = self.editor.lock().unwrap().snapshot();
+        self.pasang_proyek();
         self.store.save(self.p.clone());
         self.seen_revision = 0;
         self.mix_state = (u64::MAX, 0);
@@ -698,8 +740,11 @@ impl App {
         self.playhead = 0;
         self.tl = Default::default();
         self.tl.fit = true;
+        self.warna.proyek_baru();
+        // Agent yang masih bekerja untuk proyek sebelumnya dihentikan.
+        self.agent.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         self.agent.reset();
-        self.agent.state.lock().unwrap().undo_mark = None;
+        self.agent_ui.proyek_baru();
         self.in_project = true;
         self.first_sheet();
         let lost = self.p.media.iter().filter(|m| !std::path::Path::new(&m.path).exists()).count();
@@ -712,6 +757,7 @@ impl App {
         // Pesan tentang proyek ini tidak ikut ke beranda; galat tetap ditampilkan.
         self.toast.take_if(|t| !t.error);
         self.recorder = None;
+        self.agent.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         self.hush();
         self.store.save(self.p.clone());
         self.store.flush();
@@ -727,6 +773,10 @@ impl App {
 
     fn tick(&mut self, ctx: &egui::Context) {
         self.small = App::small(ctx);
+        self.tema_warna(ctx);
+        if crate::grafis::gambar(self.effects_ready()) {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
         self.system_news();
         while let Ok(m) = self.rx.try_recv() {
             match m {
@@ -737,6 +787,7 @@ impl App {
                     match r {
                         Ok(m) => {
                             self.lib.asset(&m);
+                            self.kabari_subtitle(&m);
                             self.run(Command::AddMedia { media: m });
                         }
                         Err(e) => self.fail(e),
@@ -755,6 +806,9 @@ impl App {
                 Msg::Hits(r) => self.hits(r),
                 Msg::Rights(r) => self.checked(r),
                 Msg::Lyrics(clip, r) => self.sung(clip, r),
+                Msg::Dalam(at, ..) | Msg::AdaSubtitle(at, _) if at != self.opened => {}
+                Msg::Dalam(_, m, r) => self.subtitle_video(m, r),
+                Msg::AdaSubtitle(_, n) => self.say(format!("Video ini membawa {n} subtitle. Taruh di timeline, lalu ambil di tab Subtitle.")),
                 Msg::Placed(at, ..) if at != self.opened => {}
                 Msg::Placed(_, over, r) => match r {
                     Ok(v) => self.place_media(v, over),
@@ -767,6 +821,11 @@ impl App {
                     }
                     Err(e) => self.fail(e),
                 },
+                Msg::Masalah(at, rev, v) => {
+                    if at == self.opened {
+                        self.agent_ui.masalah = Some((rev, v));
+                    }
+                }
                 Msg::Prices => {}
                 Msg::Derived { clip, kind, origin, r } => self.derived(clip, kind, origin, r),
                 Msg::Frozen { clip, at, r } => match r {
@@ -785,6 +844,7 @@ impl App {
                     Ok(v) => self.place_audio(v),
                     Err(e) => self.fail(e),
                 },
+                Msg::KunciSuara(r) => self.kunci_diperiksa(r),
                 Msg::Translated(r) => self.translated(r),
                 Msg::Still(r) => match r {
                     Ok(()) => self.say("Gambar disimpan"),
@@ -806,13 +866,13 @@ impl App {
             let e = self.editor.lock().unwrap();
             (e.snapshot(), e.revision)
         };
-        self.p = snap;
+        self.pasang(snap);
         if self.in_project && rev != self.seen_revision {
             self.seen_revision = rev;
             self.store.save(self.p.clone());
             self.selection.retain(|c| self.p.clip(*c).is_some());
             self.prepare();
-            self.playhead = self.playhead.min(self.p.duration());
+            self.playhead = self.playhead.min(self.tayang.duration());
         }
         let generation = self.lib.generation.load(std::sync::atomic::Ordering::Relaxed);
         if self.mix_state != (rev, generation) {
@@ -822,12 +882,23 @@ impl App {
             }
         }
         if self.player.playing() {
+            self.player.jaga();
+            let galat = self.player.galat().map(String::from);
+            if galat != self.galat_suara {
+                if let Some(g) = &galat {
+                    self.fail(format!("Suara tidak bisa diputar ({g}). Periksa perangkat suara dan tutup aplikasi lain yang memakainya; CanCut mencobanya lagi otomatis. Hasil ekspor tidak terpengaruh."));
+                }
+                self.galat_suara = galat;
+            }
             self.playhead = self.player.position().max(0);
-            if self.playhead >= self.p.duration() {
-                self.playhead = self.p.duration();
+            if self.playhead >= self.tayang.duration() {
+                self.playhead = self.tayang.duration();
                 self.player.pause();
             }
             ctx.request_repaint();
+        }
+        if self.in_project {
+            self.ikuti_agent(ctx);
         }
         self.pending_subtitle();
         self.pending_scenes();
@@ -861,6 +932,10 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::BrowserBack)) {
             return self.back(ctx);
         }
+        #[cfg(windows)]
+        if self.capcut.open {
+            return;
+        }
         if ctx.egui_wants_keyboard_input() || self.export.open || self.show_settings || self.updates.open || self.konversi.open || self.awan.modal() {
             return;
         }
@@ -875,6 +950,10 @@ impl App {
         if hit(none, Key::Space) {
             self.toggle_play();
         }
+        if self.layar_warna() {
+            self.keys_warna(ctx);
+            return self.keys_jalan(ctx);
+        }
         // Yang memakai Shift diperiksa dulu: Ctrl+B juga cocok saat Shift ditekan.
         if hit(ctrl | shift, Key::B) {
             self.split_all();
@@ -886,7 +965,7 @@ impl App {
             self.group();
         }
         if hit(ctrl, Key::T) {
-            self.apply_card(cards::Card::Text(0), None, self.playhead);
+            self.apply_card(cards::Card::Text(0), None, self.titik_isi());
         }
         if hit(none, Key::P) {
             self.toggle_pack();
@@ -942,6 +1021,12 @@ impl App {
                 self.selection.clear();
             }
         }
+        self.keys_jalan(ctx);
+    }
+    /// Pindah garis putar dengan papan ketik.
+    fn keys_jalan(&mut self, ctx: &egui::Context) {
+        let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
         let f = self.p.frame_ticks();
         for (k, d) in [(Key::ArrowLeft, -1), (Key::ArrowRight, 1)] {
             if hit(shift, k) {
@@ -955,7 +1040,7 @@ impl App {
             self.seek(0);
         }
         if hit(none, Key::End) {
-            self.seek(self.p.duration());
+            self.seek(self.tayang.duration());
         }
     }
 
@@ -993,6 +1078,10 @@ impl App {
                 }
                 if go(ui, "Ekspor video…", "Ctrl+E") {
                     self.open_export();
+                }
+                #[cfg(windows)]
+                if self.capcut.tempat.is_some() && go(ui, "Kirim ke CapCut (percobaan)…", "") {
+                    self.buka_capcut();
                 }
                 ui.separator();
                 if go(ui, "Ubah format file…", "") {
@@ -1045,7 +1134,61 @@ impl App {
     pub(crate) fn set_theme(&mut self, ctx: &egui::Context, t: &str) {
         self.settings.theme = t.into();
         theme::apply(ctx, t);
+        self.tema_berubah();
         self.save_settings();
+    }
+    /// Pilihan warna aksen: siap pakai atau bebas.
+    fn pilih_aksen(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let (tema, lama) = (ctx.theme(), self.settings.aksen.clone());
+        let tunda = egui::Id::unique("aksen-belum-disimpan");
+        let sisi = theme::finger(ui).y;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label("Warna aksen");
+            for (nama, kode) in theme::AKSEN {
+                let p = theme::palet(tema, kode);
+                let (r, resp) = ui.allocate_exact_size(egui::Vec2::splat(sisi), egui::Sense::click());
+                let on = lama == kode;
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, format!("Aksen {nama}")));
+                ui.painter().circle_filled(r.center(), sisi * 0.34, p.accent);
+                if on || resp.hovered() || resp.has_focus() {
+                    ui.painter().circle_stroke(r.center(), sisi * 0.44, egui::Stroke::new(1.5, if on { p.accent } else { p.dim }));
+                }
+                if on {
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, ic::CHECK, egui::FontId::proportional(sisi * 0.42), p.on_accent);
+                }
+                if resp.on_hover_text(if kode.is_empty() { format!("{nama} (bawaan)") } else { nama.into() }).clicked() {
+                    self.settings.aksen = kode.into();
+                }
+            }
+            let bebas = !theme::AKSEN.iter().any(|a| a.1 == lama);
+            let kini = theme::pal(&ctx).accent;
+            let mut rgb = theme::urai_aksen(&lama).unwrap_or([kini.r(), kini.g(), kini.b()]);
+            ui.add_space(4.0);
+            let r = ui.color_edit_button_srgb(&mut rgb);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColorWell, true, "Warna aksen bebas"));
+            if r.on_hover_text("Pilih warna sendiri").changed() {
+                self.settings.aksen = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+            }
+            ui.label(egui::RichText::new(if bebas { "Warna sendiri" } else { "Bebas" }).color(theme::pal(&ctx).dim).small());
+        });
+        if self.settings.aksen != lama {
+            theme::pasang_aksen(&ctx, &self.settings.aksen);
+            ctx.data_mut(|d| d.insert_temp(tunda, true));
+        }
+        // Saat warna sedang ditarik, file pengaturan tidak ditulis di setiap frame.
+        if ctx.data(|d| d.get_temp::<bool>(tunda)).is_some() && !ctx.input(|i| i.pointer.any_down()) {
+            ctx.data_mut(|d| d.remove::<bool>(tunda));
+            self.save_settings();
+        }
+        let k = &self.settings.aksen;
+        if let Some([r, g, b]) = theme::urai_aksen(k)
+            && theme::palet(tema, k).accent != egui::Color32::from_rgb(r, g, b)
+            && !theme::AKSEN.iter().any(|a| a.1 == k)
+        {
+            ui.label(egui::RichText::new("Kecerahannya disesuaikan supaya tulisan tetap terbaca di tema ini.").color(theme::pal(&ctx).dim).small());
+        }
     }
     /// Pustaka efek lanjutan sudah disiapkan GPU.
     pub fn effects_ready(&self) -> bool {
@@ -1145,12 +1288,18 @@ impl App {
     fn overlays(&mut self, ctx: &egui::Context) {
         self.recovery(ctx);
         self.export_dialog(ctx);
+        #[cfg(windows)]
+        self.dialog_capcut(ctx);
         self.convert_dialog(ctx);
         self.settings_dialog(ctx);
         self.translate_dialog(ctx);
+        self.izin_gemini(ctx);
         self.update_dialog(ctx);
         self.account_dialog(ctx);
         self.home_prompts(ctx);
+        if self.in_project {
+            self.kursor(ctx);
+        }
         if let Some(t) = &self.toast {
             if t.until < Instant::now() {
                 self.toast = None;
@@ -1173,6 +1322,8 @@ impl App {
                 ctx.request_repaint_after(Duration::from_millis(300));
             }
         }
+        #[cfg(target_os = "android")]
+        self.keyboard.tempel.tampil(ctx);
     }
 }
 
@@ -1193,7 +1344,7 @@ impl eframe::App for App {
             return;
         }
         #[cfg(target_os = "android")]
-        self.bars(self.settings.theme != "light");
+        self.bars(self.settings.theme != "light" || self.mode_warna());
         self.keys(&ctx);
         if self.full {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(c.stage)).show(ui, |ui| self.preview_panel(ui));
@@ -1202,6 +1353,11 @@ impl eframe::App for App {
         }
         if self.small {
             self.phone(ui);
+            self.overlays(&ctx);
+            return;
+        }
+        if self.layar_warna() {
+            self.warna(ui);
             self.overlays(&ctx);
             return;
         }
@@ -1234,6 +1390,8 @@ impl eframe::App for App {
         }
         self.store.flush();
         self.store.end_session();
+        crate::grafis::selesai();
+        crate::susun::lepas();
         self.update_on_exit();
     }
 }
@@ -1252,10 +1410,11 @@ pub(crate) fn timecode(t: Ticks, fps: u32) -> String {
 }
 
 pub fn launch(o: Options) -> eframe::Result {
-    let native = eframe::NativeOptions {
+    let mut native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title("CanCut").with_inner_size([1360.0, 820.0]).with_min_inner_size([1040.0, 640.0]).with_icon(logo()).with_drag_and_drop(true),
         ..Default::default()
     };
+    crate::compositor::fit_window(&mut native);
     eframe::run_native("CanCut", native, Box::new(|cc| Ok(Box::new(App::new(cc, o)?))))
 }
 
@@ -1266,7 +1425,7 @@ fn logo() -> egui::IconData {
 }
 
 /// Gerak keyframe di waktu ini: tetap seperti yang sudah dipilih, atau meneruskan yang sebelumnya.
-pub(crate) fn ease_at(c: &Clip, prop: Prop, at: Ticks) -> Ease {
+pub(crate) fn gerak_di(c: &Clip, prop: Prop, at: Ticks) -> (Ease, Option<Bezier>) {
     let t = at - c.start;
-    c.keys.get(&prop).and_then(|k| k.iter().rev().find(|k| k.t <= t + TPS / 120).or(k.first())).map_or(Ease::Smooth, |k| k.ease)
+    c.keys.get(&prop).and_then(|k| k.iter().rev().find(|k| k.t <= t + TPS / 120).or(k.first())).map_or((Ease::Smooth, None), |k| (k.ease, k.bezier))
 }
