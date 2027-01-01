@@ -5,7 +5,7 @@ Selanjutnya: menyimpan perubahan dan mengirimnya. GitHub lalu membuat dan menerb
 import base64, hashlib, io, json, re, shutil, subprocess, sys, urllib.request, zipfile
 from pathlib import Path
 
-import bahan
+import bahan, pindai
 
 root = Path(__file__).resolve().parent.parent
 rahasia = root / "rahasia"
@@ -67,12 +67,18 @@ def periksa_isi():
     _, t = jalan("git", "-c", "core.quotepath=off", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
     v = sorted({f for f in t.split("\0") if f and (root / f).is_file()})
     kunci = [(rahasia / n).read_bytes().strip() for n in ("kunci-rilis.txt", "android-sandi.txt")] + [(rahasia / "android.p12").read_bytes()]
+    temuan = []
     for f in v:
         b = (root / f).read_bytes()
+        # Pengenal Google dikosongkan dulu oleh kirim(), jadi isinya di sini tidak ikut terkirim.
+        if f != "assets/google.txt":
+            temuan += pindai.temukan(f, b)
         if f.startswith("rahasia/") or f.endswith((".p12", ".jks", ".pem")) or any(k in b for k in kunci):
             berhenti(f"Dibatalkan: {f} berisi kunci rahasia.")
         if len(b) > 50 << 20:
             berhenti(f"Dibatalkan: {f} terlalu besar untuk GitHub.")
+    if temuan:
+        berhenti("Dibatalkan, tidak ada yang dikirim. File ini tampaknya berisi rahasia atau data pribadi:\n" + "\n".join(temuan))
     return v
 
 

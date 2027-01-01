@@ -140,6 +140,8 @@ pub struct Progress {
     pub total: AtomicU64,
     pub cancel: AtomicBool,
     pub stage: Mutex<String>,
+    /// Fitur yang tidak ikut digambar karena dimatikan di perangkat ini.
+    pub dimatikan: Mutex<String>,
 }
 impl Progress {
     pub fn fraction(&self) -> f32 {
@@ -417,6 +419,8 @@ pub fn ensure_effects(p: &Project, lib: &Arc<Library>, cancel: &AtomicBool) -> R
 
 pub fn run(p: &Project, lib: &Arc<Library>, s: &Settings, pr: &Progress) -> Result<Report> {
     let started = Instant::now();
+    let outro = crate::outro::tambah(p, lib);
+    let p = outro.as_ref().unwrap_or(p);
     let dur = p.duration();
     if dur == 0 {
         bail!("Timeline masih kosong");
@@ -468,6 +472,10 @@ pub fn run(p: &Project, lib: &Arc<Library>, s: &Settings, pr: &Progress) -> Resu
         pr.stage(format!("Mengekspor dengan {}", e.label()));
         match encode(p, lib, s, e, &wav, &part, frames, pr) {
             Ok(size) => {
+                let mati = std::mem::take(&mut *pr.dimatikan.lock().unwrap());
+                if !mati.is_empty() {
+                    notes.push(format!("Tidak ikut diekspor karena dimatikan di perangkat ini: {mati}. Nyalakan lagi di Pengaturan."));
+                }
                 std::fs::rename(&part, &s.path).context("Hasil ekspor tidak bisa disimpan. Mungkin file lama sedang dibuka.")?;
                 let bytes = s.path.metadata().map_or(0, |m| m.len());
                 return Ok(Report { path: s.path.clone(), engine: e, frames, size, bytes, seconds: started.elapsed().as_secs_f64(), notes });
@@ -797,6 +805,9 @@ fn feed(p: &Project, lib: &Arc<Library>, (w, h): (u32, u32), s: &Settings, frame
         if let Err(e) = take(&r, &mut busy)? {
             return Ok(e);
         }
+    }
+    if !r.comp.off.kosong() {
+        *pr.dimatikan.lock().unwrap() = r.comp.off.fitur();
     }
     Ok(Fed::All)
 }

@@ -88,6 +88,8 @@ pub struct Entry {
 pub struct Settings {
     /// "system", "dark", atau "light"
     pub theme: String,
+    /// Warna aksen "#RRGGBB"; kosong = warna bawaan CanCut.
+    pub aksen: String,
     pub provider: String,
     pub models: BTreeMap<String, String>,
     pub local_url: String,
@@ -108,11 +110,24 @@ pub struct Settings {
     pub moving_cards: bool,
     /// Pratinjau memakai salinan ringan 540p; mati = salinan lebih tajam.
     pub proxy: bool,
+    /// Pembaca "Teks jadi suara": "perangkat" atau "gemini".
+    pub sumber_suara: String,
+    pub gemini_suara: String,
+    pub gemini_gaya: String,
+    /// Pengguna sudah menyetujui teksnya dikirim ke Google.
+    pub gemini_setuju: bool,
+    /// Kecepatan Agent AI menunjukkan pekerjaannya: "pelan", "normal", atau "langsung".
+    pub agent_laju: String,
+    /// Grafik warna yang ditampilkan: "histogram", "waveform", atau "vectorscope"; kosong = mati.
+    pub scopes: String,
+    /// Layar Warna (mode lanjutan) terbuka. Mati sampai pengguna membukanya.
+    pub warna_lanjutan: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             theme: if crate::sistem::PONSEL { "light" } else { "dark" }.into(),
+            aksen: String::new(),
             provider: if crate::sistem::PONSEL { "openrouter" } else { "claude_cli" }.into(),
             models: BTreeMap::new(),
             local_url: "http://localhost:11434/v1".into(),
@@ -127,6 +142,13 @@ impl Default for Settings {
             list_view: false,
             moving_cards: true,
             proxy: true,
+            sumber_suara: "perangkat".into(),
+            gemini_suara: String::new(),
+            gemini_gaya: String::new(),
+            gemini_setuju: false,
+            agent_laju: "normal".into(),
+            scopes: String::new(),
+            warna_lanjutan: false,
         }
     }
 }

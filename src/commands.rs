@@ -1,6 +1,7 @@
 //! Daftar perintah editor. Antarmuka dan Agent AI memakai perintah yang sama,
 //! dan semuanya lewat satu pintu (`Editor::apply`) sehingga selalu bisa di-undo.
 use crate::model::*;
+use crate::simpul;
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -259,6 +260,93 @@ fn d_text() -> f64 {
     3.0
 }
 
+/// Bagian koreksi warna yang diubah.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ColorSet {
+    /// Terang, merah, hijau, biru.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lift: Option<[f32; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gamma: Option<[f32; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gain: Option<[f32; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pivot: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saturation: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hue: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lum_mix: Option<f32>,
+    /// Gabungan, merah, hijau, biru.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curves: Option<[Vec<[f32; 2]>; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curve_mix: Option<[f32; 4]>,
+    /// Berlaku untuk merah, hijau, dan biru sekaligus.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soft_clip: Option<SoftClip>,
+}
+impl ColorSet {
+    fn apply(&self, g: &mut Grade) -> Result<()> {
+        let u = &mut g.primaries;
+        for (v, d, a, b, n) in [(&self.lift, &mut u.lift, -1.0, 1.0, "Lift"), (&self.gamma, &mut u.gamma, -1.0, 1.0, "Gamma"), (&self.gain, &mut u.gain, 0.0, 4.0, "Gain")] {
+            if let Some(v) = v {
+                for k in 0..4 {
+                    d[k] = num(v[k], a, b, n)?;
+                }
+            }
+        }
+        if let Some(v) = &self.offset {
+            for k in 0..3 {
+                u.offset[k] = num(v[k], -1.0, 1.0, "Offset")?;
+            }
+        }
+        for (v, d, a, b, n) in [(self.contrast, &mut u.contrast, 0.0, 2.0, "Kontras"), (self.pivot, &mut u.pivot, 0.0, 1.0, "Pivot"), (self.saturation, &mut u.saturation, 0.0, 2.0, "Saturasi"), (self.hue, &mut u.hue, -1.0, 1.0, "Rona"), (self.lum_mix, &mut u.lum_mix, 0.0, 1.0, "Campuran terang")] {
+            if let Some(v) = v {
+                *d = num(v, a, b, n)?;
+            }
+        }
+        if let Some(v) = &self.curves {
+            for p in v.iter().flatten().flatten() {
+                num(*p, 0.0, 1.0, "Titik kurva")?;
+            }
+            g.curves = v.clone();
+        }
+        if let Some(v) = &self.curve_mix {
+            for k in 0..4 {
+                g.curve_mix[k] = num(v[k], 0.0, 1.0, "Kekuatan kurva")?;
+            }
+        }
+        if let Some(s) = &self.soft_clip {
+            num(s.low, 0.0, 0.45, "Soft Clip low")?;
+            num(s.high, 0.55, 1.0, "Soft Clip high")?;
+            num(s.low_soft, 0.0, 1.0, "Soft Clip low_soft")?;
+            num(s.high_soft, 0.0, 1.0, "Soft Clip high_soft")?;
+            g.soft_clip = [*s; 3];
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeAction {
+    AddSerial,
+    AddParallel,
+    Delete,
+    On,
+    Off,
+    Rename,
+    Clear,
+    Connect,
+    Disconnect,
+}
+
 /// Semua waktu dalam detik.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -290,7 +378,7 @@ pub enum Command {
     SetClip { clip: u64, set: ClipPatch },
     SetText { clip: u64, set: TextPatch },
     SetTransition { clip: u64, #[serde(default)] kind: Option<TransitionKind>, #[serde(default)] duration: Option<f64> },
-    SetKeyframe { clip: u64, prop: Prop, at: f64, value: f32, #[serde(default)] ease: Ease },
+    SetKeyframe { clip: u64, prop: Prop, at: f64, value: f32, #[serde(default)] ease: Ease, #[serde(default, skip_serializing_if = "Option::is_none")] bezier: Option<Bezier> },
     RemoveKeyframe { clip: u64, prop: Prop, #[serde(default)] at: Option<f64> },
     AddTracker { clip: u64, name: String, samples: Vec<TrackSample> },
     RemoveTracker { clip: u64, tracker: u64 },
@@ -300,6 +388,8 @@ pub enum Command {
     SetTrack { track: u64, #[serde(default)] name: Option<String>, #[serde(default)] muted: Option<bool>, #[serde(default)] hidden: Option<bool>, #[serde(default)] locked: Option<bool> },
     SetCanvas { #[serde(default)] ratio: Option<Ratio>, #[serde(default)] follow: Option<bool>, #[serde(default)] fps: Option<u32>, #[serde(default)] background: Option<[u8; 3]>, #[serde(default)] background_blur: Option<f32> },
     /// Lapisan penyesuaian di atas semua klip pada rentang waktu itu.
+    /// Nyalakan atau matikan outro logo. Hanya untuk pengguna: sengaja tidak ada di `AGENT_COMMANDS`.
+    SetOutro { outro: Option<crate::outro::Outro> },
     AddAdjustment { #[serde(default)] start: f64, #[serde(default = "d_text")] duration: f64, #[serde(default)] set: Box<ClipPatch> },
     /// Ganti semua keyframe satu properti: (detik timeline, nilai).
     SetKeys { clip: u64, prop: Prop, keys: Vec<(f64, f32)>, #[serde(default)] ease: Ease },
@@ -310,6 +400,9 @@ pub enum Command {
     CutToBeat { track: u64, #[serde(default = "d_beat")] min: f64 },
     /// Kecilkan musik saat ada ucapan di klip lain.
     Duck { clip: u64, #[serde(default = "d_duck")] level: f32 },
+    /// Roda, kurva, dan Soft Clip satu node. Yang tidak disebut tidak berubah.
+    SetColorGrade { clip: u64, #[serde(default)] node: Option<u32>, set: Box<ColorSet> },
+    EditNode { clip: u64, action: NodeAction, #[serde(default)] node: Option<u32>, #[serde(default)] to: Option<u32>, #[serde(default)] name: Option<String> },
     AutoColor { clip: u64 },
     MatchColor { clip: u64, reference: u64 },
     SplitScenes { clip: u64 },
@@ -347,12 +440,24 @@ pub const AGENT_COMMANDS: &[(&str, &str, &str)] = &[
     ("set_transition", "Transisi di awal klip. Pilih `kind` dari daftar NAMA TRANSISI.", r#"{"cmd":"set_transition","clip":8,"kind":"dissolve","duration":0.6}"#),
     ("set_clip", "Ubah properti klip: volume, muted, fade_in, fade_out, video_fade_in, video_fade_out, speed (0.1..100), x, y, scale, rotation, opacity, flip_h, flip_v, crop, color {exposure,brightness,contrast,saturation,brilliance,temperature,tint,hue,highlights,shadows,sharpen,vignette,fade,grain,hdr} (-1..1), denoise_audio, stabilize, motion_blur, skin, skin_bright, skin_tone, blend, filter {name,amount}, fx [{kind,amount,speed}] (maks 4), anim_in/anim_out/anim_loop {kind,duration}, sound {voice,pitch,vocals,eq,level,enhance}. Nama filter dan fx ada di daftar NAMA FILTER dan NAMA EFEK (body_* hanya untuk video yang ada orangnya). anim: fade, slide_left, slide_right, slide_up, slide_down, zoom_in, zoom_out, spin, bounce, blur, typewriter (teks); anim_loop: pulse, sway, float, shake, rotate, heartbeat.", r#"{"cmd":"set_clip","clip":10,"set":{"volume":0.25,"filter":{"name":"sinema","amount":0.7},"anim_in":{"kind":"zoom_in","duration":0.5}}}"#),
     ("add_adjustment", "Lapisan penyesuaian: filter, warna, atau efek untuk semua gambar di rentang waktu itu. Isi set sama dengan set_clip.", r#"{"cmd":"add_adjustment","start":0,"duration":10,"set":{"filter":{"name":"film_hangat","amount":0.6}}}"#),
+    ("set_color_grade", "Koreksi warna lanjutan pada satu node (tanpa `node` = node 1). Hanya yang disebut yang berubah. lift (gelap), gamma (tengah), gain (terang) = [terang, merah, hijau, biru]; lift dan gamma -1..1 netral 0, gain 0..4 netral 1; offset [merah, hijau, biru] -1..1 netral 0; contrast 0..2 netral 1; pivot 0..1 bawaan 0.435; saturation 0..2 netral 1; hue -1..1 netral 0; lum_mix 0..1; curves [semua, merah, hijau, biru] berisi titik [masuk, keluar] 0..1, [] = lurus; curve_mix 4 angka 0..1; soft_clip {low 0..0.45, low_soft 0..1, high 0.55..1, high_soft 0..1}. Ubah sedikit-sedikit: 0.02 sampai 0.1 sudah terlihat.", r#"{"cmd":"set_color_grade","clip":7,"node":1,"set":{"lift":[-0.02,0,0,0.02],"gain":[1.05,1.04,1,0.97],"contrast":1.1}}"#),
+    ("edit_node", "Atur rangkaian node warna sebuah klip. action: add_serial (sesudah `node`), add_parallel (sejajar `node`), delete, on, off, rename (`name`), clear, connect dan disconnect (`node` ke `to`; 0 = gambar masuk, 255 = hasil akhir). Paling banyak 12 node. Hasilnya nomor node baru.", r#"{"cmd":"edit_node","clip":7,"action":"add_serial","node":1}"#),
     ("auto_color", "Perbaiki terang dan keseimbangan warna klip secara otomatis.", r#"{"cmd":"auto_color","clip":7}"#),
     ("match_color", "Samakan warna klip dengan klip acuan.", r#"{"cmd":"match_color","clip":8,"reference":7}"#),
     ("add_beats", "Cari ketukan musik di sebuah klip dan jadikan penanda timeline.", r#"{"cmd":"add_beats","clip":10}"#),
     ("cut_to_beat", "Pendekkan klip-klip di satu track agar pergantiannya jatuh di penanda ketukan (jalankan add_beats dulu).", r#"{"cmd":"cut_to_beat","track":1}"#),
     ("duck", "Kecilkan musik saat ada ucapan di klip lain. level = volume saat ada ucapan (0..1).", r#"{"cmd":"duck","clip":10,"level":0.25}"#),
-    ("set_keyframe", "Animasikan x, y, scale, rotation, opacity, volume, atau warna (exposure, brightness, contrast, saturation, temperature, tint, hue) pada waktu timeline `at`. ease: linear, smooth, in, out, cubic, bounce, back, elastic, hold.", r#"{"cmd":"set_keyframe","clip":7,"prop":"scale","at":0,"value":1.0}"#),
+    ("set_keyframe", "Animasikan x, y, scale, rotation, opacity, volume, atau warna (exposure, brightness, contrast, saturation, temperature, tint, hue) pada waktu timeline `at`. ease: linear, smooth, in, out, cubic, bounce, back, elastic, hold. Kurva bebas (opsional, menggantikan ease): bezier [x1,y1,x2,y2], x 0..1, y -1..2.", r#"{"cmd":"set_keyframe","clip":7,"prop":"scale","at":0,"value":1.0}"#),
+    ("remove_keyframe", "Hapus keyframe satu properti pada waktu timeline `at`. Tanpa at: semua keyframe properti itu.", r#"{"cmd":"remove_keyframe","clip":7,"prop":"scale","at":2.0}"#),
+    ("ungroup", "Urai klip gabungan kembali menjadi klip-klip asalnya.", r#"{"cmd":"ungroup","clip":7}"#),
+    ("duplicate_clip", "Gandakan klip; salinannya tepat setelah klip asal.", r#"{"cmd":"duplicate_clip","clip":7}"#),
+    ("move_clips", "Geser beberapa klip bersamaan sejauh `delta` detik (boleh negatif).", r#"{"cmd":"move_clips","clips":[7,8],"delta":-1.5}"#),
+    ("split_scenes", "Potong klip video di setiap pergantian adegan. Analisisnya bisa memakan waktu.", r#"{"cmd":"split_scenes","clip":7}"#),
+    ("cut_ranges", "Buang beberapa rentang dari klip lalu rapatkan. Waktunya detik SUMBER (di antara in dan out klip), bukan waktu timeline.", r#"{"cmd":"cut_ranges","clip":7,"ranges":[[2.0,3.5],[8.0,9.2]]}"#),
+    ("sync_audio", "Geser klip supaya suaranya pas dengan klip acuan dari kejadian yang sama.", r#"{"cmd":"sync_audio","clip":8,"reference":7}"#),
+    ("detach_audio", "Pisahkan suara dari klip video menjadi klip audio sendiri.", r#"{"cmd":"detach_audio","clip":7}"#),
+    ("add_track", "Tambah track kosong. kind: video, audio, atau text.", r#"{"cmd":"add_track","kind":"audio"}"#),
+    ("set_track", "Bisukan, sembunyikan, atau ganti nama track.", r#"{"cmd":"set_track","track":1,"muted":false,"hidden":false}"#),
 ];
 
 /// Nama filter, efek, transisi, dan sorotan kata yang boleh dipakai agent.
@@ -374,19 +479,62 @@ pub fn parse_agent_command(v: &Value) -> Result<Command> {
     if !agent_allowed(name) {
         bail!("Perintah \"{name}\" tidak terdaftar untuk agent");
     }
-    serde_json::from_value(v.clone()).map_err(|e| anyhow!("Isi perintah \"{name}\" tidak sesuai: {e}"))
+    let cmd: Command = serde_json::from_value(v.clone()).map_err(|e| anyhow!("Isi perintah \"{name}\" tidak sesuai: {e}"))?;
+    let set: Option<&ClipPatch> = match &cmd {
+        Command::SetClip { set, .. } => Some(set),
+        Command::AddAdjustment { set, .. } => Some(set),
+        _ => None,
+    };
+    // LUT menunjuk file di perangkat ini; hanya pengguna yang boleh memilihnya.
+    if set.is_some_and(|s| matches!(s.lut, Some(Some(_)))) {
+        bail!("Agent tidak boleh memilih file LUT");
+    }
+    // Pengguna mengunci track supaya isinya tidak berubah, jadi agent tidak boleh membukanya.
+    if matches!(cmd, Command::SetTrack { locked: Some(_), .. }) {
+        bail!("Kunci track hanya boleh diubah pengguna");
+    }
+    Ok(cmd)
 }
 
 struct Undo {
     label: String,
     before: Arc<Project>,
     merge: Option<String>,
+    /// Langkah ini dikerjakan Agent AI.
+    agent: bool,
+}
+
+/// Hasil satu perintah yang sudah dihitung tetapi belum dipasang ke timeline.
+pub struct Siap {
+    dasar: Arc<Project>,
+    pub project: Arc<Project>,
+    pub out: Value,
+    label: String,
+}
+impl Siap {
+    pub fn berubah(&self) -> bool {
+        !Arc::ptr_eq(&self.dasar, &self.project)
+    }
+}
+/// Hitung hasil perintah tanpa mengubah timeline.
+pub fn coba(dasar: &Arc<Project>, cmd: &Command, sv: &dyn Services) -> Result<Siap> {
+    let mut p = (**dasar).clone();
+    let out = run(&mut p, cmd, sv)?;
+    let project = if p == **dasar {
+        dasar.clone()
+    } else {
+        tidy(&mut p);
+        Arc::new(p)
+    };
+    Ok(Siap { dasar: dasar.clone(), project, out, label: label(cmd) })
 }
 
 pub struct Editor {
     project: Arc<Project>,
     undo: Vec<Undo>,
     redo: Vec<(String, Arc<Project>)>,
+    /// Keadaan sebelum tiap permintaan ke Agent AI, supaya hasilnya bisa diurungkan sekaligus.
+    tanda: Vec<Arc<Project>>,
     /// Naik setiap ada perubahan.
     pub revision: u64,
 }
@@ -395,7 +543,7 @@ const UNDO_LIMIT: usize = 500;
 
 impl Editor {
     pub fn new(p: Project) -> Self {
-        Editor { project: Arc::new(p), undo: vec![], redo: vec![], revision: 0 }
+        Editor { project: Arc::new(p), undo: vec![], redo: vec![], tanda: vec![], revision: 0 }
     }
     pub fn project(&self) -> &Project {
         &self.project
@@ -408,23 +556,63 @@ impl Editor {
     }
     /// Perubahan beruntun dengan kunci yang sama (mis. menggeser slider) jadi satu langkah undo.
     pub fn apply_merged(&mut self, cmd: &Command, sv: &dyn Services, merge: Option<String>) -> Result<Value> {
-        let mut p = (*self.project).clone();
-        let out = run(&mut p, cmd, sv)?;
-        if p == *self.project {
-            return Ok(out);
+        let s = coba(&self.project, cmd, sv)?;
+        Ok(self.masuk(s, merge, false))
+    }
+    /// Pasang hasil dari `coba` yang dikerjakan agent. Kosong bila timeline sudah berubah sejak dihitung.
+    pub fn pasang(&mut self, s: Siap) -> Option<Value> {
+        Arc::ptr_eq(&s.dasar, &self.project).then(|| self.masuk(s, None, true))
+    }
+    fn masuk(&mut self, s: Siap, merge: Option<String>, agent: bool) -> Value {
+        if !s.berubah() {
+            return s.out;
         }
-        tidy(&mut p);
-        let before = std::mem::replace(&mut self.project, Arc::new(p));
+        let before = std::mem::replace(&mut self.project, s.project);
         let same = merge.is_some() && self.redo.is_empty() && self.undo.last().is_some_and(|u| u.merge == merge);
         if !same {
-            self.undo.push(Undo { label: label(cmd), before, merge });
+            self.undo.push(Undo { label: s.label, before, merge, agent });
             if self.undo.len() > UNDO_LIMIT {
-                self.undo.remove(0);
+                // Awal permintaan agent disimpan; yang dibuang langkah biasa di dekatnya.
+                let i = self.undo.iter().position(|u| !self.tanda.iter().any(|t| Arc::ptr_eq(t, &u.before))).unwrap_or(0);
+                self.undo.remove(i);
             }
         }
         self.redo.clear();
         self.revision += 1;
-        Ok(out)
+        s.out
+    }
+    /// Ingat keadaan sekarang sebagai awal satu permintaan ke agent.
+    pub fn tandai(&mut self) {
+        if !self.tanda.last().is_some_and(|t| Arc::ptr_eq(t, &self.project)) {
+            self.tanda.push(self.project.clone());
+        }
+        if self.tanda.len() > 20 {
+            self.tanda.remove(0);
+        }
+    }
+    /// Permintaan terakhir tidak mengubah apa pun, jadi tidak ada yang perlu diurungkan.
+    pub fn buang_tanda(&mut self) {
+        self.tanda.pop();
+    }
+    /// Tempat permintaan agent terakhir yang masih bisa diurungkan: (urutan tanda, urutan langkah undo).
+    fn tanda_terakhir(&self) -> Option<(usize, usize)> {
+        (0..self.tanda.len()).rev().find_map(|i| self.undo.iter().position(|u| Arc::ptr_eq(&u.before, &self.tanda[i])).map(|j| (i, j)))
+    }
+    pub fn bisa_urung_agent(&self) -> bool {
+        self.tanda_terakhir().is_some()
+    }
+    /// Ada perubahan pengguna sesudah permintaan itu, yang akan ikut diurungkan.
+    pub fn agent_campur(&self) -> bool {
+        self.tanda_terakhir().is_some_and(|(_, j)| self.undo[j..].iter().any(|u| !u.agent))
+    }
+    /// Kembalikan timeline seperti sebelum permintaan agent terakhir. Tetap bisa diulangi dengan `redo`.
+    pub fn urungkan_agent(&mut self) -> bool {
+        let Some((i, j)) = self.tanda_terakhir() else { return false };
+        while self.undo.len() > j {
+            self.undo();
+        }
+        self.tanda.truncate(i);
+        true
     }
     /// Akhiri penggabungan, mis. saat slider dilepas.
     pub fn seal(&mut self) {
@@ -449,7 +637,7 @@ impl Editor {
     pub fn redo(&mut self) -> Option<String> {
         let (label, p) = self.redo.pop()?;
         let before = std::mem::replace(&mut self.project, p);
-        self.undo.push(Undo { label: label.clone(), before, merge: None });
+        self.undo.push(Undo { label: label.clone(), before, merge: None, agent: false });
         self.revision += 1;
         Some(label)
     }
@@ -522,12 +710,15 @@ pub fn label(c: &Command) -> String {
         DeleteTrack { .. } => "Hapus track",
         SetTrack { .. } => "Ubah track",
         SetCanvas { .. } => "Ubah kanvas",
+        SetOutro { .. } => "Atur outro",
         AddAdjustment { .. } => "Tambah lapisan penyesuaian",
         SetKeys { .. } => "Pasang keyframe",
         SetMarkers { .. } => "Ubah penanda",
         AddBeats { .. } => "Cari ketukan",
         CutToBeat { .. } => "Potong mengikuti ketukan",
         Duck { .. } => "Kecilkan musik saat bicara",
+        SetColorGrade { .. } => "Atur roda dan kurva",
+        EditNode { .. } => "Ubah node warna",
         AutoColor { .. } => "Warna otomatis",
         MatchColor { .. } => "Cocokkan warna",
         SplitScenes { .. } => "Potong per adegan",
@@ -1342,6 +1533,47 @@ fn run(p: &mut Project, cmd: &Command, sv: &dyn Services) -> Result<Value> {
             patch(p, *clip, set)?;
             Ok(Value::Null)
         }
+        SetColorGrade { clip, node, set } => {
+            if p.find(*clip).is_some_and(|(t, _)| t.kind != TrackKind::Video) {
+                bail!("Koreksi warna hanya untuk klip video, gambar, atau lapisan penyesuaian");
+            }
+            let c = need(p, *clip)?;
+            let mut g = c.grade.clone().unwrap_or_default();
+            let n = node.unwrap_or(simpul::POKOK);
+            let Some(isi) = simpul::isi_mut(&mut g, n) else { bail!("Node {n} tidak ada di klip {clip}") };
+            set.apply(isi)?;
+            c.grade = Some(g.sanitized()).filter(|g| !g.is_empty());
+            Ok(Value::Null)
+        }
+        EditNode { clip, action, node, to, name } => {
+            if p.find(*clip).is_some_and(|(t, _)| t.kind != TrackKind::Video) {
+                bail!("Node warna hanya untuk klip video, gambar, atau lapisan penyesuaian");
+            }
+            let c = need(p, *clip)?;
+            let mut g = c.grade.clone().unwrap_or_default();
+            let n = node.unwrap_or(simpul::POKOK);
+            let koreksi = simpul::semua(&g).iter().any(|t| t.id == n);
+            if !koreksi && !matches!(action, NodeAction::Connect | NodeAction::Disconnect) {
+                bail!("Node {n} tidak ada di klip {clip}");
+            }
+            let mut hasil = n;
+            match action {
+                NodeAction::AddSerial | NodeAction::AddParallel => hasil = simpul::tambah(&mut g, n, *action == NodeAction::AddParallel)?,
+                NodeAction::Delete => {
+                    simpul::hapus(&mut g, n)?;
+                    hasil = simpul::POKOK;
+                }
+                NodeAction::On | NodeAction::Off => simpul::matikan(&mut g, n, *action == NodeAction::Off),
+                NodeAction::Rename => simpul::namai(&mut g, n, name.as_deref().unwrap_or("")),
+                NodeAction::Clear => simpul::kosongkan(&mut g, n),
+                NodeAction::Connect | NodeAction::Disconnect => {
+                    let Some(ke) = *to else { bail!("Sebutkan `to`, node tujuannya") };
+                    if *action == NodeAction::Connect { simpul::sambung(&mut g, n, ke)? } else { simpul::putus(&mut g, n, ke) }
+                }
+            }
+            c.grade = Some(g.sanitized()).filter(|g| !g.is_empty());
+            Ok(json!({ "node": hasil }))
+        }
         SetText { clip, set } => {
             match &mut need(p, *clip)?.content {
                 Content::Text(t) => set.apply(t),
@@ -1363,7 +1595,8 @@ fn run(p: &mut Project, cmd: &Command, sv: &dyn Services) -> Result<Value> {
             };
             Ok(Value::Null)
         }
-        SetKeyframe { clip, prop, at, value, ease } => {
+        SetKeyframe { clip, prop, at, value, ease, bezier } => {
+            let bezier = bezier.map(Bezier::sanitized);
             let at = time(*at)?;
             let frame = p.frame_ticks();
             let c = need(p, *clip)?;
@@ -1374,9 +1607,9 @@ fn run(p: &mut Project, cmd: &Command, sv: &dyn Services) -> Result<Value> {
             match keys.iter_mut().find(|k| (k.t - t).abs() < frame / 2) {
                 Some(k) => {
                     k.v = v;
-                    k.ease = *ease;
+                    (k.ease, k.bezier) = (*ease, bezier);
                 }
-                None => keys.push(Key { t, v, ease: *ease }),
+                None => keys.push(Key { t, v, ease: *ease, bezier }),
             }
             keys.sort_by_key(|k| k.t);
             Ok(Value::Null)
@@ -1475,6 +1708,10 @@ fn run(p: &mut Project, cmd: &Command, sv: &dyn Services) -> Result<Value> {
             p.background = background.unwrap_or(p.background);
             Ok(Value::Null)
         }
+        SetOutro { outro } => {
+            p.outro = outro.map(|o| o.sanitized());
+            Ok(Value::Null)
+        }
         AddAdjustment { start, duration, set } => {
             let id = p.new_id();
             let c = Clip::new(id, Content::Adjust, time(*start)?.max(0), 0, time(*duration)?.max(MIN_CLIP));
@@ -1494,7 +1731,7 @@ fn run(p: &mut Project, cmd: &Command, sv: &dyn Services) -> Result<Value> {
             let mut v = vec![];
             let c = need(p, *clip)?;
             for (at, val) in keys {
-                v.push(Key { t: (time(*at)? - c.start).clamp(0, c.duration()), v: num(*val, prop.range().0, prop.range().1, "Nilai keyframe")?, ease: *ease });
+                v.push(Key { t: (time(*at)? - c.start).clamp(0, c.duration()), v: num(*val, prop.range().0, prop.range().1, "Nilai keyframe")?, ease: *ease, bezier: None });
             }
             v.sort_by_key(|k| k.t);
             v.dedup_by_key(|k| k.t);
@@ -1589,10 +1826,10 @@ fn run(p: &mut Project, cmd: &Command, sv: &dyn Services) -> Result<Value> {
             let (full, ramp) = (music.volume, TPS * 3 / 10);
             let c = need(p, *clip)?;
             let d = c.duration();
-            let mut keys = vec![Key { t: 0, v: full, ease: Ease::Smooth }];
+            let mut keys = vec![Key { t: 0, v: full, ease: Ease::Smooth, bezier: None }];
             for (a, b) in &v {
                 for (t, v) in [(a - ramp, full), (*a, full * level), (*b, full * level), (b + ramp, full)] {
-                    keys.push(Key { t: (t - c.start).clamp(0, d), v, ease: Ease::Smooth });
+                    keys.push(Key { t: (t - c.start).clamp(0, d), v, ease: Ease::Smooth, bezier: None });
                 }
             }
             keys.sort_by_key(|k| k.t);
