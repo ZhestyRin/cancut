@@ -187,6 +187,14 @@ fn hening_subtitle_dan_biaya() {
     assert!(v.windows(2).all(|w| w[1].start - w[0].end() < TPS / 60));
     let subs: Vec<&str> = p.clips().filter_map(|c| c.text()).map(|t| t.text.as_str()).collect();
     assert_eq!(subs, ["satu", "dua"]);
+    // Subtitle berisi ucapan, jadi teksnya hanya sampai ke AI bila diizinkan.
+    let told = |transcript| describe_timeline(&p, Consent { transcript, frames: false }).to_string();
+    assert!(!told(false).contains("satu") && told(false).contains("(subtitle)") && told(true).contains("satu"));
+    // Agent tidak boleh menunjuk file di perangkat pengguna.
+    for c in [json!({"cmd":"set_clip","clip":id,"set":{"lut":{"path":"C:/x.cube","amount":1.0}}}), json!({"cmd":"add_adjustment","set":{"lut":{"path":"C:/x.cube","amount":1.0}}})] {
+        assert!(cancut::commands::parse_agent_command(&c).unwrap_err().to_string().contains("LUT"));
+    }
+    assert!(cancut::commands::parse_agent_command(&json!({"cmd":"set_clip","clip":id,"set":{"lut":null}})).is_ok());
     // Biaya: hanya memakai harga yang memang diketahui.
     let h = parse_prices(&json!({"data":[{"id":"anthropic/claude-opus-5.6","pricing":{"prompt":"0.000004","completion":"0.00002"}}]}));
     assert_eq!(h["claude-opus-5-6"], (0.000004, 0.00002));

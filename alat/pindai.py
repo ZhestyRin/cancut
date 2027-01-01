@@ -20,9 +20,9 @@ POLA = {
     "token masuk (JWT)": rb"\beyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.",
     "sandi di dalam alamat": rb"https?://[^\s/:@\"'{}<>]+:[^\s/:@\"'{}<>]+@",
     "alamat email": rb"\b[A-Za-z0-9._%+-]+@(?:gmail|yahoo|outlook|hotmail|icloud)\.[a-z.]{2,}",
-    "jalur folder pribadi": rb"[A-Za-z]:[\\/]+Users[\\/]+[A-Za-z0-9._-]+",
+    "jalur folder pribadi": rb"[A-Za-z]:[\\/]+Users[\\/]+[A-Za-z0-9._-]{3,}",
 }
-NAMA = re.compile(r"(^|/)(\.env(\..*)?|id_(rsa|ed25519)|credentials.*\.json|.*\.(p12|pfx|jks|keystore|pem|key|sqlite|db|sql|log|jsonl))$", re.I)
+NAMA = re.compile(r"(^|/)(\.env(\..*)?|id_(rsa|ed25519)|credentials.*\.json|client_secret.*\.json|.*\.(p12|pfx|jks|keystore|pem|key|sqlite|db|sql|log|jsonl))$", re.I)
 
 
 def ikut():
@@ -34,6 +34,12 @@ def ikut():
             continue
         v += [p] if p.is_file() else [q for q in p.rglob("*") if q.is_file() and not abai & set(q.relative_to(root).parts[1:-1])]
     return sorted(v), abai
+
+
+def temukan(f, b):
+    """Temuan di satu file: jenis file yang biasanya rahasia, dan pola kunci di dalamnya."""
+    v = [f"{f}: jenis file yang biasanya rahasia atau data"] if NAMA.search(f) else []
+    return v + [f"{f}:{b.count(b'\n', 0, m.start()) + 1}: {n}" for n, pola in POLA.items() for m in re.finditer(pola, b)]
 
 
 def utama():
@@ -49,17 +55,13 @@ def utama():
     pribadi = [k.encode() for k in [getpass.getuser(), *sys.argv[1:]] if len(k) > 3]
     for p in v:
         f, b = p.relative_to(root).as_posix(), p.read_bytes()
-        if NAMA.search(f):
-            temuan.append(f"{f}: jenis file yang biasanya rahasia atau data")
+        temuan += temukan(f, b)
         if len(b) > 50 << 20:
             temuan.append(f"{f}: {len(b) / 1e6:.0f} MB, terlalu besar")
         if any(k in b for k in rahasia):
             temuan.append(f"{f}: berisi file dari folder rahasia/")
         if any(k.lower() in b.lower() for k in pribadi):
             temuan.append(f"{f}: menyebut nama akun atau kata pribadi")
-        for n, pola in POLA.items():
-            for m in re.finditer(pola, b):
-                temuan.append(f"{f}:{b.count(b'\n', 0, m.start()) + 1}: {n}")
     besar = sorted(v, key=lambda p: -p.stat().st_size)[:5]
     print(f"{len(v)} file, {sum(p.stat().st_size for p in v) / 1e6:.1f} MB. Terbesar: " + ", ".join(f"{p.relative_to(root).as_posix()} {p.stat().st_size / 1e6:.1f} MB" for p in besar))
     print("\n".join(f"PERIKSA  {t}" for t in temuan) if temuan else "Bersih: tidak ada temuan.")

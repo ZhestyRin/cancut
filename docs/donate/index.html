@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Support CanCut</title>
+<meta name="description" content="CanCut is a free, open-source video editor for Windows and Android. Help fund its development.">
+<meta property="og:title" content="Support CanCut">
+<meta property="og:image" content="https://raw.githubusercontent.com/thumanggors/cancut/main/docs/gambar/hero-en.png">
+<link rel="icon" href="logo.png">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Gabarito:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#07111c;--kain:#f4f8fa;--toska:#25b8c8;--karang:#ff6b4a;--redup:#b9cbd5;--garis:#22384a}
+*{box-sizing:border-box;margin:0}
+body{font:500 18px/1.55 Gabarito,system-ui,sans-serif;background:var(--ink);color:var(--kain);overflow-x:hidden}
+html[lang=en] .id,html[lang=id] .en{display:none}
+a{color:inherit}
+:focus-visible{outline:3px solid var(--toska);outline-offset:4px;border-radius:6px}
+.isi{width:min(1040px,100% - 40px);margin:auto}
+header{display:flex;align-items:center;gap:12px 24px;padding:22px 0;flex-wrap:wrap}
+.merek{display:flex;align-items:center;gap:10px;font-weight:800;font-size:22px;text-decoration:none;margin-right:auto}
+.merek img{width:38px;border-radius:9px}
+header a:not(.merek){color:var(--redup);text-decoration:none;padding:10px 0}header a:hover{color:var(--kain)}
+button{font:inherit;color:var(--redup);background:none;border:1px solid var(--garis);border-radius:9px;padding:9px 14px;cursor:pointer}
+h1{font-weight:800;font-size:clamp(46px,9vw,92px);line-height:.96;letter-spacing:-.04em;margin:clamp(36px,7vw,76px) 0 20px}
+.buka{font-size:21px;color:var(--redup);max-width:34em}
+.pinggang{position:relative;margin:clamp(40px,6vw,64px) 0 0;height:104px;color:var(--ink);background:repeating-linear-gradient(90deg,#0000 0 3px,#8fa6b426 3px 4px),linear-gradient(#fff,#eaf0f4 45%,#d3dee5);border-block:9px solid #eaf0f4;box-shadow:inset 0 5px var(--toska),inset 0 -5px var(--toska),0 24px 50px #0008}
+.tenun{position:absolute;inset:0;overflow:hidden;display:flex;align-items:center;gap:72px;font-weight:800;font-size:33px;letter-spacing:-.02em;white-space:nowrap;padding-left:24px}
+.tarik{position:absolute;inset:5px auto 5px 0;width:0;background:#25b8c866;transition:width 1.1s cubic-bezier(.2,1.5,.4,1)}
+.jarum{position:absolute;top:-24px;bottom:-9px;left:0;width:3px;background:var(--karang);transition:left 1.1s cubic-bezier(.2,1.5,.4,1)}
+.jarum:before{content:"";position:absolute;left:-9px;top:0;width:21px;height:24px;background:var(--karang);clip-path:polygon(0 0,100% 0,100% 60%,50% 100%,0 60%)}
+.jumlah{font-size:21px;color:var(--redup);margin-top:26px}.jumlah b{font-size:44px;font-weight:800;letter-spacing:-.03em;color:var(--kain);margin-right:8px}
+.bayar{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:18px;margin:44px 0 0;max-width:760px}
+.tombol{position:relative;display:block;padding:24px 28px;border-radius:16px;text-decoration:none;background:#0c1d2a;border:1px solid var(--garis)}
+.tombol:after{content:"";position:absolute;inset:7px;border:2px dashed #25b8c888;border-radius:10px;pointer-events:none}
+.tombol b{display:block;font-size:25px;font-weight:800;line-height:1.15;letter-spacing:-.015em}.tombol span span{color:var(--redup)}
+.utama{background:var(--karang);color:var(--ink);border-color:var(--karang)}.utama:after{border-color:#07111c66}.utama span span{color:#2b0f08}
+.catatan{color:var(--redup);margin-top:18px;max-width:36em}
+.tombol:hover{transform:translateY(-2px)}.tombol:active{transform:translateY(1px)}
+.dua{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:48px;margin:84px 0 72px}
+h2{font-size:30px;font-weight:800;letter-spacing:-.025em;margin-bottom:14px}
+ul{list-style:none;padding:0}li{padding:13px 0;border-top:1px solid var(--garis);color:var(--redup)}li b{color:var(--kain);font-weight:700}
+#nama li{display:flex;justify-content:space-between;gap:16px}
+footer{border-top:1px solid var(--garis);padding:28px 0 44px;color:var(--redup);font-size:16px}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header class="isi">
+<a class="merek" href="https://github.com/thumanggors/cancut"><img src="logo.png" alt="">CanCut</a>
+<a href="https://github.com/thumanggors/cancut/releases/latest"><span class="en">Download</span><span class="id">Unduh</span></a>
+<a href="https://discord.gg/YfVKhVfu3c">Discord</a>
+<button type="button" id="bahasa"></button>
+</header>
+<main>
+<div class="isi">
+<h1><span class="en">Support CanCut</span><span class="id">Dukung CanCut</span></h1>
+<p class="buka"><span class="en">CanCut is a free video editor with no ads and no paid version. If it helps you, you can help fund its development.</span><span class="id">CanCut adalah editor video gratis, tanpa iklan dan tanpa versi berbayar. Kalau berguna, Anda bisa ikut membiayai pengembangannya.</span></p>
+</div>
+<div class="pinggang" id="pinggang"><div class="tarik" id="tarik"></div><div class="tenun" aria-hidden="true" id="tenun"></div><div class="jarum" id="jarum" hidden></div></div>
+<div class="isi">
+<p class="jumlah" id="jumlah" hidden></p>
+<div class="bayar">
+<a class="tombol utama" href="https://app.midtrans.com/payment-links/dukung-cancut-8f0yOe5d"><b><span class="en">Donate with Midtrans</span><span class="id">Donasi lewat Midtrans</span></b><span><span class="en">In rupiah, from Rp10,000</span><span class="id">Mulai dari Rp10.000</span></span></a>
+</div>
+<p class="catatan"><span class="en">Pay with QRIS, GoPay or an Indonesian bank transfer. The payment page shows the name Vexana Digital, the maker of CanCut.</span><span class="id">Bayar dengan QRIS, GoPay, atau transfer bank. Di halaman pembayaran tertulis Vexana Digital, pembuat CanCut.</span></p>
+<div class="dua">
+<section><h2><span class="en">What it helps pay for</span><span class="id">Dipakai untuk apa</span></h2>
+<ul>
+<li><b><span class="en">A Windows publisher certificate</span><span class="id">Sertifikat penerbit Windows</span></b><br><span class="en">So Windows can show who made CanCut.</span><span class="id">Supaya Windows bisa menampilkan siapa pembuat CanCut.</span></li>
+<li><b><span class="en">Android developer registration</span><span class="id">Pendaftaran developer Android</span></b><br><span class="en">Google is extending this requirement to apps outside the Play Store.</span><span class="id">Google memperluas kewajiban ini ke aplikasi di luar Play Store.</span></li>
+<li><b><span class="en">Phones and computers for testing</span><span class="id">HP dan komputer untuk uji coba</span></b><br><span class="en">To find crashes before you do.</span><span class="id">Supaya crash ketahuan sebelum sampai ke Anda.</span></li>
+</ul></section>
+<section id="bagian-nama" hidden><h2><span class="en">Thank you</span><span class="id">Terima kasih</span></h2><ul id="nama"></ul></section>
+<section><h2><span class="en">Other ways to help</span><span class="id">Cara lain membantu</span></h2>
+<ul>
+<li><a href="https://github.com/thumanggors/cancut"><span class="en">Star CanCut on GitHub</span><span class="id">Beri bintang di GitHub</span></a></li>
+<li><a href="https://github.com/thumanggors/cancut/issues"><span class="en">Report a problem</span><span class="id">Laporkan masalah</span></a></li>
+<li><a href="https://discord.gg/YfVKhVfu3c"><span class="en">Help others on Discord</span><span class="id">Bantu pengguna lain di Discord</span></a></li>
+</ul></section>
+</div>
+</div>
+</main>
+<footer class="isi"><span class="en">Donations are optional and unlock nothing: every feature is already free. CanCut is not affiliated with CapCut or ByteDance.</span><span class="id">Donasi bersifat sukarela dan tidak membuka fitur tambahan, karena semua fitur sudah gratis. CanCut tidak terkait dengan CapCut atau ByteDance.</span></footer>
+<script>
+const H=document.documentElement,$=i=>document.getElementById(i);
+function pakai(l){H.lang=l;$("bahasa").textContent=l=="id"?"English":"Bahasa Indonesia";document.title=l=="id"?"Dukung CanCut":"Support CanCut"}
+pakai((navigator.language||"").startsWith("id")?"id":"en");
+$("bahasa").onclick=()=>pakai(H.lang=="id"?"en":"id");
+$("tenun").innerHTML="<span>CanCut</span>".repeat(24);
+// Angka dan nama hanya tampil bila data.json diisi.
+fetch("data.json").then(r=>r.json()).then(d=>{
+  if(d.goal>0){const p=Math.min(100,100*d.total/d.goal),s=document.createElement("b");s.textContent=d.currency+d.total.toLocaleString();$("jumlah").append(s,"/ "+d.currency+d.goal.toLocaleString());$("jumlah").hidden=$("jarum").hidden=false;requestAnimationFrame(()=>requestAnimationFrame(()=>{$("tarik").style.width=p+"%";$("jarum").style.left=`calc(${p}% - 2px)`}))}
+  for(const n of d.donors){const l=document.createElement("li"),b=document.createElement("b");b.textContent=n.name;l.append(b,n.amount||"");$("nama").append(l);$("bagian-nama").hidden=false}
+}).catch(()=>{});
+</script>
+</body>
+</html>
