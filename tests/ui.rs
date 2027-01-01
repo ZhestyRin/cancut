@@ -1581,9 +1581,13 @@ fn teks_panjang_tidak_menutup_buat_suara_di_hp() {
     until(&mut h, "suara masuk timeline", |h| h.state().p.clips().count() == 1);
 }
 
+/// Nama kunci tiruan dipakai bersama satu proses, jadi tes suara Gemini berjalan bergantian.
+static GILIRAN_GEMINI: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Teks yang dipilih di timeline juga bisa dibacakan Gemini, dan jalan ke pemasangan kuncinya jelas.
 #[test]
 fn suara_gemini_dari_teks_yang_dipilih() {
+    let _giliran = GILIRAN_GEMINI.lock().unwrap_or_else(|e| e.into_inner());
     unsafe { std::env::set_var("CANCUT_SUARA_GEMINI_KUNCI", format!("uji-panel-{}", std::process::id())) };
     let d = fresh("suara-gemini-panel");
     let mut h = start(&d);
@@ -1613,6 +1617,7 @@ fn suara_gemini_dari_teks_yang_dipilih() {
 #[test]
 fn suara_gemini_dari_kunci_sampai_timeline() {
     use gemini::{Balas, KUNCI, Tiruan};
+    let _giliran = GILIRAN_GEMINI.lock().unwrap_or_else(|e| e.into_inner());
     let t = Tiruan::baru(vec![]);
     let nama = format!("uji-suara-{}", std::process::id());
     // Alamat tiruan dan nama kunci tersendiri: kunci pengguna di komputer ini tidak disentuh.
