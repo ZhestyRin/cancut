@@ -280,6 +280,7 @@ struct AssStyle {
     margin_l: f32,
     margin_r: f32,
     margin_v: f32,
+    unsupported: Vec<&'static str>,
 }
 impl Default for AssStyle {
     fn default() -> Self {
@@ -302,6 +303,7 @@ impl Default for AssStyle {
             margin_l: 10.0,
             margin_r: 10.0,
             margin_v: 10.0,
+            unsupported: vec![],
         }
     }
 }
@@ -366,8 +368,8 @@ fn ass_time(s: &str) -> Option<f64> {
 
 fn parse_two_f32(s: &str) -> Option<(f32, f32)> {
     let inner = s.strip_prefix('(')?.split(')').next()?;
-    let (a, b) = inner.split_once(',')?;
-    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+    let mut it = inner.split(',');
+    Some((it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?))
 }
 
 #[derive(Default)]
@@ -419,11 +421,10 @@ fn apply_tag(tag: &str, st: &mut AssStyle, base: &AssStyle, styles: &HashMap<Str
             st.primary_opacity = op;
             return true;
         }
-    } else if let Some(rest) = t.strip_prefix("1a") {
-        if let Some(op) = ass_alpha(rest) {
-            st.primary_opacity = op;
-            return true;
-        }
+    } else if t.starts_with("1a") {
+        // \1a hanya mengubah transparansi isi teks (tepi tetap tampil); CanCut belum memisahkan alpha isi dan tepi.
+        unsupported.insert("\\1a");
+        return false;
     } else if t.starts_with("2a") || t.starts_with("3a") || t.starts_with("4a") {
         unsupported.insert("\\2a/\\3a/\\4a");
         return false;
@@ -440,11 +441,9 @@ fn apply_tag(tag: &str, st: &mut AssStyle, base: &AssStyle, styles: &HashMap<Str
             st.outline_color = rgb;
             return true;
         }
-    } else if let Some(rest) = t.strip_prefix("4c") {
-        if let Some((rgb, _)) = ass_color(rest) {
-            st.back_color = rgb;
-            return true;
-        }
+    } else if t.starts_with("4c") {
+        unsupported.insert("\\4c");
+        return false;
     } else if let Some(rest) = t.strip_prefix("fn") {
         let name = rest.trim();
         st.font = if name.is_empty() { base.font.clone() } else { name.to_string() };
@@ -461,7 +460,21 @@ fn apply_tag(tag: &str, st: &mut AssStyle, base: &AssStyle, styles: &HashMap<Str
         unsupported.insert("\\fax/\\fay");
         return false;
     } else if let Some(rest) = t.strip_prefix("fs") {
-        if let Ok(v) = rest.trim().parse::<f32>()
+        let arg = rest.trim();
+        if arg.is_empty() {
+            st.fontsize = base.fontsize;
+            return true;
+        } else if (arg.starts_with('+') || arg.starts_with('-'))
+            && let Ok(delta) = arg.parse::<f32>()
+            && delta.is_finite()
+        {
+            let next = st.fontsize + delta;
+            if next > 0.0 {
+                st.fontsize = next;
+                return true;
+            }
+        } else if let Ok(v) = arg.parse::<f32>()
+            && v.is_finite()
             && v > 0.0
         {
             st.fontsize = v;
@@ -672,6 +685,7 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
     let mut event_cols: Vec<String> = vec![];
     let mut styles: HashMap<String, AssStyle> = HashMap::new();
     let mut raw_events: Vec<(usize, i32, f64, f64, String, f32, f32, f32, String)> = vec![];
+    let mut unsupported: BTreeSet<&'static str> = BTreeSet::new();
 
     for (line_idx, raw_line) in s.lines().enumerate() {
         let l = raw_line.trim();
@@ -711,6 +725,8 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
                         {
                             play_res_y = Some(n);
                         }
+                    } else if k.eq_ignore_ascii_case("WrapStyle") && !v.is_empty() && v != "0" {
+                        unsupported.insert("WrapStyle");
                     }
                 }
             }
@@ -758,6 +774,22 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
                             }
                             "bold" => st.bold = ass_bool(val),
                             "italic" => st.italic = ass_bool(val),
+                            "underline" if ass_bool(val) => st.unsupported.push("Underline"),
+                            "strikeout" if ass_bool(val) => st.unsupported.push("StrikeOut"),
+                            "scalex" | "scaley" => {
+                                if let Ok(n) = val.parse::<f32>()
+                                    && (n - 100.0).abs() > 0.01
+                                {
+                                    st.unsupported.push("ScaleX/ScaleY");
+                                }
+                            }
+                            "angle" => {
+                                if let Ok(n) = val.parse::<f32>()
+                                    && n.abs() > 0.01
+                                {
+                                    st.unsupported.push("Angle");
+                                }
+                            }
                             "spacing" => {
                                 if let Ok(n) = val.parse::<f32>() {
                                     st.spacing = n;
@@ -765,6 +797,9 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
                             }
                             "borderstyle" => {
                                 if let Ok(n) = val.parse::<u8>() {
+                                    if n != 1 && n != 3 {
+                                        st.unsupported.push("BorderStyle");
+                                    }
                                     st.border_style = n;
                                 }
                             }
@@ -829,6 +864,9 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
                     let ml = get("marginl").trim().parse::<f32>().unwrap_or(0.0);
                     let mr = get("marginr").trim().parse::<f32>().unwrap_or(0.0);
                     let mv = get("marginv").trim().parse::<f32>().unwrap_or(0.0);
+                    if !get("effect").trim().is_empty() {
+                        unsupported.insert("Effect");
+                    }
                     let text = get("text").to_string();
                     raw_events.push((line_idx, layer, start, end, style_name, ml, mr, mv, text));
                 }
@@ -848,20 +886,23 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
     let short = cw.min(ch);
     let default_style = styles.get("default").cloned().unwrap_or_default();
     let mut measurer = crate::text::TextRenderer::new();
+    let avail_fonts = measurer.families();
 
-    let mut unsupported: BTreeSet<&'static str> = BTreeSet::new();
     let mut fonts: Vec<String> = vec![];
     // (orig_idx, has_pos, alignment, box_w, box_h, AssCue)
     let mut cues: Vec<(usize, bool, u8, f32, f32, AssCue)> = vec![];
 
     for (orig_idx, layer, start, end, style_name, d_ml, d_mr, d_mv, raw_text) in raw_events {
         let base = styles.get(&style_name).unwrap_or(&default_style);
+        unsupported.extend(base.unsupported.iter().copied());
         let (text, st, inline) = parse_ass_text(&raw_text, base, &styles, &mut unsupported);
         if text.is_empty() {
             continue;
         }
-        if !st.font.is_empty() && !fonts.iter().any(|f| f.eq_ignore_ascii_case(&st.font)) {
-            fonts.push(st.font.clone());
+        // Samakan huruf besar/kecil nama font dengan families() agar cocok dengan perender teks.
+        let font = avail_fonts.iter().find(|f| f.eq_ignore_ascii_case(&st.font)).cloned().unwrap_or(st.font);
+        if !font.is_empty() && !fonts.iter().any(|f| f.eq_ignore_ascii_case(&font)) {
+            fonts.push(font.clone());
         }
         // Ukuran teks di text.rs dihitung sebagai `size * min(cw, ch)`, sedangkan di ASS relatif terhadap PlayResY.
         // Batas clamp disamakan dengan TextPatch::apply (size 0.01..0.5, outline 0.0..0.3, spacing -0.1..1.0).
@@ -874,7 +915,7 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
         };
         let style = TextStyle {
             text,
-            font: st.font,
+            font,
             size,
             bold: st.bold,
             italic: st.italic,

@@ -280,3 +280,58 @@ fn integrasi_editor_tumpang_tindih_scene_render_dan_undo() {
     assert!(ed.undo().is_some());
     assert_eq!(takarir::count(&ed.snapshot()), 0);
 }
+
+#[test]
+fn fs_relatif_move_awal_1a_normalisasi_font_dan_peringatan_style() {
+    // Regresi Aruh1 (cakupan_ass_cancut_vs_libass):
+    // 1. \fs+5 / \fs-10 mengubah ukuran secara relatif, bukan menjadi 5px.
+    // 2. \move(x1,y1,x2,y2) memakai posisi awal (x1,y1) dan tetap melaporkan \move.
+    // 3. \1a&HFF& tidak menghilangkan seluruh baris, dan dilaporkan di unsupported.
+    // 4. \4c, WrapStyle, Effect, ScaleX/ScaleY, Angle, Underline, StrikeOut, BorderStyle=4 dilaporkan di unsupported.
+    // 5. Nama font beda huruf besar/kecil dinormalisasi ke nama persis dari TextRenderer::families().
+    let mut tr = TextRenderer::new();
+    let sample_font = tr.families().into_iter().next().unwrap_or_else(|| "DejaVu Sans".into());
+    let lower_font = sample_font.to_ascii_lowercase();
+
+    let ass = format!(
+        "\
+[Script Info]
+PlayResX: 1280
+PlayResY: 720
+WrapStyle: 2
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,{lower_font},48,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,20,20,36,1
+Style: Eksotis,{lower_font},48,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,-1,-1,120,100,0,30,4,2,0,2,20,20,36,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{{\\fs+5}}Lebih besar
+Dialogue: 0,0:00:04.00,0:00:06.00,Default,,0,0,0,,{{\\fs-8}}Lebih kecil
+Dialogue: 0,0:00:07.00,0:00:09.00,Default,,0,0,0,,{{\\an5\\move(256,180,1024,540)}}Bergerak
+Dialogue: 0,0:00:10.00,0:00:12.00,Default,,0,0,0,,{{\\1a&HFF&\\4c&H0000FF&}}Alpha isi
+Dialogue: 0,0:00:13.00,0:00:15.00,Eksotis,,0,0,0,Banner;10,Gaya tidak didukung
+"
+    );
+
+    let imp = read_ass(&ass, (1920, 1080)).unwrap();
+    assert_eq!(imp.cues.len(), 5);
+
+    // 1. \fs+5 -> 48+5 = 53; \fs-8 -> 48-8 = 40 (pada 1920x1080, size = fs / 720).
+    assert!((imp.cues[0].style.size - 53.0 / 720.0).abs() < 1e-4, "fs+5 harus jadi 53/720, dapat {}", imp.cues[0].style.size);
+    assert!((imp.cues[1].style.size - 40.0 / 720.0).abs() < 1e-4, "fs-8 harus jadi 40/720, dapat {}", imp.cues[1].style.size);
+
+    // 2. \an5\move(256,180,1024,540) -> titik tengah di (256/1280 - 0.5, 180/720 - 0.5) = (-0.3, -0.25).
+    assert!((imp.cues[2].x - (-0.3)).abs() < 1e-3, "\\move harus di x awal -0.3, dapat {}", imp.cues[2].x);
+    assert!((imp.cues[2].y - (-0.25)).abs() < 1e-3, "\\move harus di y awal -0.25, dapat {}", imp.cues[2].y);
+
+    // 3. \1a&HFF& tidak menghilangkan seluruh klip (opacity tetap 1.0) dan dilaporkan.
+    assert!((imp.cues[3].opacity - 1.0).abs() < 1e-4, "\\1a tidak boleh menyembunyikan seluruh baris");
+
+    // 4. Semua tag/properti yang diabaikan muncul di unsupported.
+    for expected in ["\\move", "\\1a", "\\4c", "WrapStyle", "Effect", "ScaleX/ScaleY", "Angle", "Underline", "StrikeOut", "BorderStyle"] {
+        assert!(imp.unsupported.iter().any(|u| u == expected), "peringatan {expected} harus ada di {:?}", imp.unsupported);
+    }
+
+    // 5. Nama font beda huruf besar/kecil dinormalisasi ke nama persis di families().
+    assert_eq!(imp.cues[0].style.font, sample_font);
+}
