@@ -302,11 +302,12 @@ WrapStyle: 2
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,{lower_font},48,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,20,20,36,1
-Style: Eksotis,{lower_font},48,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,-1,-1,120,100,0,30,4,2,0,2,20,20,36,1
+Style: Eksotis,{lower_font},48,&HFFFFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,-1,-1,120,100,0,30,4,2,0,2,20,20,36,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{{\\fs+5}}Lebih besar
+Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,fx,{{\\fs+5}}Lebih besar
 Dialogue: 0,0:00:04.00,0:00:06.00,Default,,0,0,0,,{{\\fs-8}}Lebih kecil
+Dialogue: 0,0:00:06.00,0:00:07.00,Default,,0,0,0,,{{\\fs-10}}Kembali ke style
 Dialogue: 0,0:00:07.00,0:00:09.00,Default,,0,0,0,,{{\\an5\\move(256,180,1024,540)}}Bergerak
 Dialogue: 0,0:00:10.00,0:00:12.00,Default,,0,0,0,,{{\\1a&HFF&\\4c&H0000FF&}}Alpha isi
 Dialogue: 0,0:00:13.00,0:00:15.00,Eksotis,,0,0,0,Banner;10,Gaya tidak didukung
@@ -314,23 +315,37 @@ Dialogue: 0,0:00:13.00,0:00:15.00,Eksotis,,0,0,0,Banner;10,Gaya tidak didukung
     );
 
     let imp = read_ass(&ass, (1920, 1080)).unwrap();
-    assert_eq!(imp.cues.len(), 5);
+    assert_eq!(imp.cues.len(), 6);
 
-    // 1. \fs+5 -> 48+5 = 53; \fs-8 -> 48-8 = 40 (pada 1920x1080, size = fs / 720).
-    assert!((imp.cues[0].style.size - 53.0 / 720.0).abs() < 1e-4, "fs+5 harus jadi 53/720, dapat {}", imp.cues[0].style.size);
-    assert!((imp.cues[1].style.size - 40.0 / 720.0).abs() < 1e-4, "fs-8 harus jadi 40/720, dapat {}", imp.cues[1].style.size);
+    // 1. \fs+5 -> 48 * 1.5 = 72; \fs-8 -> 48 * 0.2 = 9.6; \fs-10 -> <= 0 kembali ke 48.
+    assert!((imp.cues[0].style.size - 72.0 / 720.0).abs() < 1e-4, "fs+5 harus jadi 72/720, dapat {}", imp.cues[0].style.size);
+    assert!((imp.cues[1].style.size - 9.6 / 720.0).abs() < 1e-4, "fs-8 harus jadi 9.6/720, dapat {}", imp.cues[1].style.size);
+    assert!((imp.cues[2].style.size - 48.0 / 720.0).abs() < 1e-4, "fs-10 harus kembali ke 48/720, dapat {}", imp.cues[2].style.size);
 
     // 2. \an5\move(256,180,1024,540) -> titik tengah di (256/1280 - 0.5, 180/720 - 0.5) = (-0.3, -0.25).
-    assert!((imp.cues[2].x - (-0.3)).abs() < 1e-3, "\\move harus di x awal -0.3, dapat {}", imp.cues[2].x);
-    assert!((imp.cues[2].y - (-0.25)).abs() < 1e-3, "\\move harus di y awal -0.25, dapat {}", imp.cues[2].y);
+    assert!((imp.cues[3].x - (-0.3)).abs() < 1e-3, "\\move harus di x awal -0.3, dapat {}", imp.cues[3].x);
+    assert!((imp.cues[3].y - (-0.25)).abs() < 1e-3, "\\move harus di y awal -0.25, dapat {}", imp.cues[3].y);
 
-    // 3. \1a&HFF& tidak menghilangkan seluruh klip (opacity tetap 1.0) dan dilaporkan.
-    assert!((imp.cues[3].opacity - 1.0).abs() < 1e-4, "\\1a tidak boleh menyembunyikan seluruh baris");
+    // 3. \1a&HFF& dan PrimaryColour &HFFFFFFFF tidak menghilangkan seluruh klip (opacity tetap 1.0) dan dilaporkan.
+    assert!((imp.cues[4].opacity - 1.0).abs() < 1e-4, "\\1a tidak boleh menyembunyikan seluruh baris");
+    assert!((imp.cues[5].opacity - 1.0).abs() < 1e-4, "PrimaryColour alpha FF tidak boleh menyembunyikan seluruh baris");
 
     // 4. Semua tag/properti yang diabaikan muncul di unsupported.
-    for expected in ["\\move", "\\1a", "\\4c", "WrapStyle", "Effect", "ScaleX/ScaleY", "Angle", "Underline", "StrikeOut", "BorderStyle"] {
+    for expected in ["\\move", "\\1a", "\\4c", "WrapStyle", "Effect", "ScaleX/ScaleY", "Angle", "Underline", "StrikeOut", "BorderStyle", "PrimaryColour (alpha)"] {
         assert!(imp.unsupported.iter().any(|u| u == expected), "peringatan {expected} harus ada di {:?}", imp.unsupported);
     }
+
+    // Kolom Effect berisi `fx` (karaoke Aegisub) tidak boleh memicu peringatan Effect.
+    let fx_only = "\
+[Script Info]
+PlayResX: 1280
+PlayResY: 720
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,fx,Baris karaoke biasa
+";
+    let imp_fx = read_ass(fx_only, (1920, 1080)).unwrap();
+    assert!(!imp_fx.unsupported.iter().any(|u| u == "Effect"), "Effect=fx tidak boleh memicu peringatan: {:?}", imp_fx.unsupported);
 
     // 5. Nama font beda huruf besar/kecil dinormalisasi ke nama persis di families().
     assert_eq!(imp.cues[0].style.font, sample_font);

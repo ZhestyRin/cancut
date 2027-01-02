@@ -468,11 +468,10 @@ fn apply_tag(tag: &str, st: &mut AssStyle, base: &AssStyle, styles: &HashMap<Str
             && let Ok(delta) = arg.parse::<f32>()
             && delta.is_finite()
         {
-            let next = st.fontsize + delta;
-            if next > 0.0 {
-                st.fontsize = next;
-                return true;
-            }
+            // Di libass, \fs+N / \fs-N dihitung per 10%: ukuran * (1 + N / 10); bila <= 0 kembali ke Style.
+            let next = st.fontsize * (1.0 + delta / 10.0);
+            st.fontsize = if next > 0.0 { next } else { base.fontsize };
+            return true;
         } else if let Ok(v) = arg.parse::<f32>()
             && v.is_finite()
             && v > 0.0
@@ -757,7 +756,9 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
                             "primarycolour" => {
                                 if let Some((rgb, op)) = ass_color(val) {
                                     st.primary_color = rgb;
-                                    st.primary_opacity = op;
+                                    if op < 0.999 {
+                                        st.unsupported.push("PrimaryColour (alpha)");
+                                    }
                                 }
                             }
                             "outlinecolour" | "tertiarycolour" => {
@@ -864,7 +865,11 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
                     let ml = get("marginl").trim().parse::<f32>().unwrap_or(0.0);
                     let mr = get("marginr").trim().parse::<f32>().unwrap_or(0.0);
                     let mv = get("marginv").trim().parse::<f32>().unwrap_or(0.0);
-                    if !get("effect").trim().is_empty() {
+                    let effect = get("effect").trim();
+                    if effect.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("banner;"))
+                        || effect.get(..10).is_some_and(|p| p.eq_ignore_ascii_case("scroll up;"))
+                        || effect.get(..12).is_some_and(|p| p.eq_ignore_ascii_case("scroll down;"))
+                    {
                         unsupported.insert("Effect");
                     }
                     let text = get("text").to_string();
