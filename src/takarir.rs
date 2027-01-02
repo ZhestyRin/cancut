@@ -851,8 +851,8 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
 
     let mut unsupported: BTreeSet<&'static str> = BTreeSet::new();
     let mut fonts: Vec<String> = vec![];
-    // (orig_idx, has_pos, alignment, box_h, AssCue)
-    let mut cues: Vec<(usize, bool, u8, f32, AssCue)> = vec![];
+    // (orig_idx, has_pos, alignment, box_w, box_h, AssCue)
+    let mut cues: Vec<(usize, bool, u8, f32, f32, AssCue)> = vec![];
 
     for (orig_idx, layer, start, end, style_name, d_ml, d_mr, d_mv, raw_text) in raw_events {
         let base = styles.get(&style_name).unwrap_or(&default_style);
@@ -927,6 +927,7 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
             orig_idx,
             inline.pos.is_some(),
             st.alignment,
+            box_w,
             box_h,
             AssCue {
                 start: ticks(start),
@@ -945,11 +946,11 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
     if cues.is_empty() {
         bail!("Tidak ada baris dialog di file ASS/SSA ini");
     }
-    cues.sort_by_key(|(orig_idx, _, _, _, c)| (c.start, c.layer, *orig_idx));
+    cues.sort_by_key(|(orig_idx, _, _, _, _, c)| (c.start, c.layer, *orig_idx));
 
-    // Susun vertikal dialog bersamaan tanpa \pos yang berada di zona vertikal yang sama agar tidak bertumpuk.
-    let mut placed: Vec<(Ticks, Ticks, u8, f32, f32)> = vec![];
-    for (_, has_pos, alignment, box_h, cue) in &mut cues {
+    // Susun vertikal dialog bersamaan tanpa \pos yang berada di Layer, zona vertikal, dan rentang horizontal yang bertabrakan.
+    let mut placed: Vec<(Ticks, Ticks, i32, u8, f32, f32, f32, f32)> = vec![];
+    for (_, has_pos, alignment, box_w, box_h, cue) in &mut cues {
         if !*has_pos {
             let band = match *alignment {
                 7..=9 => 2u8,
@@ -958,10 +959,15 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
             };
             let gap = 0.008;
             loop {
-                let hit = placed
-                    .iter()
-                    .find(|(s, e, b, py, ph)| *b == band && *s < cue.end && cue.start < *e && (cue.y - *py).abs() < (*ph + *box_h) * 0.5 + gap * 0.5);
-                let Some(&(_, _, _, py, ph)) = hit else { break };
+                let hit = placed.iter().find(|(s, e, layer, b, px, pw, py, ph)| {
+                    *layer == cue.layer
+                        && *b == band
+                        && *s < cue.end
+                        && cue.start < *e
+                        && (cue.x - *px).abs() < (*pw + *box_w) * 0.5
+                        && (cue.y - *py).abs() < (*ph + *box_h) * 0.5 + gap * 0.5
+                });
+                let Some(&(_, _, _, _, _, _, py, ph)) = hit else { break };
                 if band == 2 {
                     cue.y = (py + (ph + *box_h) * 0.5 + gap).min(0.48);
                 } else {
@@ -971,12 +977,12 @@ pub fn read_ass(s: &str, canvas: (u32, u32)) -> Result<AssImport> {
                     break;
                 }
             }
-            placed.push((cue.start, cue.end, band, cue.y, *box_h));
+            placed.push((cue.start, cue.end, cue.layer, band, cue.x, *box_w, cue.y, *box_h));
         }
     }
 
     Ok(AssImport {
-        cues: cues.into_iter().map(|(_, _, _, _, c)| c).collect(),
+        cues: cues.into_iter().map(|(_, _, _, _, _, c)| c).collect(),
         fonts,
         unsupported: unsupported.into_iter().map(String::from).collect(),
     })

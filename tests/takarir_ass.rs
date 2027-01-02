@@ -203,7 +203,10 @@ Dialogue: Marked=0,0:00:03.50,0:00:05.00,Default,,0,0,0,,{\\a10}Teks tengah SSA
 #[test]
 fn batas_outline_sama_saat_edit_layer_dan_tumpukan_vertikal() {
     // Regresi zuraruldev: BorderStyle=1, Fontsize=20, Outline=8 -> outline dibatasi 0.3 sama seperti TextPatch::apply.
-    // Regresi Aruh1 #4 & #8: dialog bersamaan tanpa \pos disusun vertikal, dan Layer 5 selalu di atas Layer 1 walau mulai lebih awal.
+    // Regresi Aruh1:
+    // - Layer 5 selalu di atas Layer 1 walau mulai lebih awal, dan beda Layer tidak saling geser vertikal (tepi ganda).
+    // - Dialog bersamaan di Layer yang sama & bertabrakan horizontal disusun vertikal.
+    // - \an1 dan \an3 bersamaan di Layer yang sama (kiri & kanan, tidak bertabrakan horizontal) tetap sejajar.
     let ass = "\
 [Script Info]
 PlayResX: 1280
@@ -215,11 +218,19 @@ Style: Tebal,Arial,20,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,10
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 5,0:00:01.00,0:00:05.00,Tebal,,0,0,0,,Lapisan atas (Layer 5)
 Dialogue: 1,0:00:02.00,0:00:04.00,Tebal,,0,0,0,,Lapisan bawah (Layer 1)
+Dialogue: 0,0:00:06.00,0:00:08.00,Tebal,,0,0,0,,Baris sama layer A
+Dialogue: 0,0:00:06.00,0:00:08.00,Tebal,,0,0,0,,Baris sama layer B
+Dialogue: 0,0:00:09.00,0:00:11.00,Tebal,,0,0,0,,{\\an1}Kiri bawah
+Dialogue: 0,0:00:09.00,0:00:11.00,Tebal,,0,0,0,,{\\an3}Kanan bawah
 ";
     let mut ed = Editor::new(Project::new("uji-clamp", "Uji Clamp & Layer"));
     let imp = read_ass(ass, ed.snapshot().ratio.size(1080)).unwrap();
-    // Dua dialog bersamaan tanpa \pos tidak boleh bertumpuk di y yang persis sama.
-    assert!((imp.cues[0].y - imp.cues[1].y).abs() > 0.02, "dialog bersamaan harus disusun vertikal: {:?}", (imp.cues[0].y, imp.cues[1].y));
+    // Beda Layer (Layer 5 dan Layer 1) tidak boleh digeser vertikal.
+    assert!((imp.cues[0].y - imp.cues[1].y).abs() < 1e-4, "beda Layer tidak boleh saling geser: {:?}", (imp.cues[0].y, imp.cues[1].y));
+    // Layer sama & bertabrakan horizontal (t=6..8s) harus disusun vertikal.
+    assert!((imp.cues[2].y - imp.cues[3].y).abs() > 0.02, "dialog bersamaan di Layer sama harus disusun vertikal: {:?}", (imp.cues[2].y, imp.cues[3].y));
+    // \an1 dan \an3 bersamaan (t=9..11s) tidak bertabrakan horizontal -> tinggi y tetap sama.
+    assert!((imp.cues[4].y - imp.cues[5].y).abs() < 1e-4, "\\an1 dan \\an3 tidak bertabrakan horizontal harus sejajar: {:?}", (imp.cues[4].y, imp.cues[5].y));
     assert!((imp.cues[0].style.outline - 0.3).abs() < 1e-6);
 
     ed.apply(&Command::AddStyledSubtitles { items: imp.to_styled_subtitles() }, &NoServices).unwrap();
